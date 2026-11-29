@@ -817,7 +817,7 @@ internal sealed class SettingsWindow : Window
         var status = new TextBlock { Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, MaxWidth = 420, TextAlignment = TextAlignment.Right };
         void ShowGitStatus(string text)
         {
-            bool running = text.Contains("동기화하는 중");
+            bool running = text.Contains("동기화하는 중") || text.Contains("설치하는 중") || text.Contains("내려받는 중") || text.Contains("확인하는 중");
             status.Text = text;
             status.Foreground = running ? AccentBrush
                               : text.Contains("실패") || text.Contains("먼저 입력") ? ModernUi.DangerBrush
@@ -829,7 +829,7 @@ internal sealed class SettingsWindow : Window
         _sync.Add(() => { if (!busy) ShowGitStatus(git.Status()); });
         if (git.Subscribe is { } sub)
         {
-            var unsub = sub(() => Dispatcher.BeginInvoke(() => { if (!busy) ShowGitStatus(git.Status()); }));
+            var unsub = sub(() => Dispatcher.BeginInvoke(() => ShowGitStatus(git.Status())));
             page.Unloaded += (_, _) => unsub();
         }
         async Task Run()
@@ -845,7 +845,7 @@ internal sealed class SettingsWindow : Window
         page.Children.Add(Card("처음 사용하는 방법",
             SyncFlowDiagram(),
             GuideStep("1", ModernUi.Icons.Terminal, "준비물 (최초 1회)",
-                "Git for Windows 설치 → 비공개(Private) 저장소 생성 → 명령 창에서 git clone <주소> 로 1회 로그인"),
+                "비공개(Private) 저장소 생성 (Git 미설치 시 동기화 실행 시 자동 설치) → 최초 동기화 시 로그인"),
             GuideStep("2", ModernUi.Icons.Link, "저장소 연결",
                 "아래 '저장소 주소'에 주소를 붙여 넣고 Enter (지정 폴더만 사용하며 저장소의 다른 파일은 건드리지 않음)"),
             GuideStep("3", ModernUi.Icons.RepeatPlan, "동기화 및 다른 PC 연결",

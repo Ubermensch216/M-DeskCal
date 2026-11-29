@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using DeskCal.Core;
 using DeskCal.Data;
 using DeskCal.Sync;
@@ -408,5 +410,172 @@ public sealed class GitCalendarSyncTests : IDisposable
         var r = await new GitCalendarSync(_a.Db, new CalendarSnapshot(_a.Db, _a.Clock, _a.TempFile("h.json")), new GitCli()).RunAsync(o, CancellationToken.None);
         Assert.True(r.Pushed);
         Assert.Contains("my_calendar_sync/items/", Git(_dir, "--git-dir", empty, "ls-tree", "-r", "--name-only", "main"));
+    }
+}
+
+public sealed class GitInstallerTests : IDisposable
+{
+    private readonly string _tempDir = Path.Combine(Path.GetTempPath(), "deskcal-git-inst-" + Guid.NewGuid().ToString("N"));
+
+    public void Dispose()
+    {
+        try { if (Directory.Exists(_tempDir)) Directory.Delete(_tempDir, true); }
+        catch (IOException) { }
+    }
+
+    [Fact]
+    public async Task Returns_existing_git_without_running_installers()
+    {
+        bool ran = false;
+        var installer = new GitInstaller(
+            findGit: () => @"C:\Program Files\Git\cmd\git.exe",
+            findWinget: () => { ran = true; return "winget.exe"; },
+            runProcess: (_, _, _, _) => { ran = true; return Task.FromResult(new GitResult(0, "", "")); },
+            fetchText: (_, _) => { ran = true; return Task.FromResult(""); },
+            downloadFile: (_, _, _, _) => { ran = true; return Task.CompletedTask; },
+            getTargetDir: () => Path.Combine(_tempDir, "Git"),
+            getTempDir: () => _tempDir);
+
+        var r = await installer.EnsureInstalledAsync();
+        Assert.Equal(@"C:\Program Files\Git\cmd\git.exe", r.ExecutablePath);
+        Assert.False(r.InstalledNow);
+        Assert.Null(r.Method);
+        Assert.False(ran);
+    }
+
+    [Fact]
+    public async Task Installs_via_winget_when_git_is_missing()
+    {
+        string? installedPath = null;
+        IReadOnlyList<string>? capturedArgs = null;
+        bool fetchedGithub = false;
+
+        var installer = new GitInstaller(
+            findGit: () => installedPath,
+            findWinget: () => @"C:\WindowsApps\winget.exe",
+            runProcess: (_, args, _, _) =>
+            {
+                capturedArgs = args;
+                installedPath = @"C:\Users\me\AppData\Local\Programs\Git\cmd\git.exe";
+                return Task.FromResult(new GitResult(0, "Successfully installed", ""));
+            },
+            fetchText: (_, _) => { fetchedGithub = true; return Task.FromResult(""); },
+            downloadFile: (_, _, _, _) => Task.CompletedTask,
+            getTargetDir: () => Path.Combine(_tempDir, "Git"),
+            getTempDir: () => _tempDir);
+
+        var r = await installer.EnsureInstalledAsync();
+        Assert.Equal(@"C:\Users\me\AppData\Local\Programs\Git\cmd\git.exe", r.ExecutablePath);
+        Assert.True(r.InstalledNow);
+        Assert.Equal("winget", r.Method);
+        Assert.NotNull(capturedArgs);
+        Assert.Contains("Git.Git", capturedArgs!);
+        Assert.Contains("--scope", capturedArgs!);
+        Assert.Contains("user", capturedArgs!);
+        Assert.Contains("--silent", capturedArgs!);
+        Assert.False(fetchedGithub);
+    }
+
+    [Fact]
+    public async Task Falls_back_to_official_github_installer_with_sha256_verification()
+    {
+        byte[] fakeExe = "MZ-fake-git-installer"u8.ToArray();
+        string expectedHash = Convert.ToHexString(SHA256.HashData(fakeExe)).ToLowerInvariant();
+        string releaseJson = $$"""
+        {
+          "body": "Filename | SHA-256\n--- | ---\nGit-2.56.1-64-bit.exe | {{expectedHash}}\n",
+          "assets": [
+            { "name": "Git-2.56.1-32-bit.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-32-bit.exe" },
+            { "name": "Git-2.56.1-64-bit.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe" }
+          ]
+        }
+        """;
+
+        string targetDir = Path.Combine(_tempDir, "Programs", "Git");
+        string? gitPath = null;
+        string? downloadedFile = null;
+        IReadOnlyList<string>? installerArgs = null;
+
+        var installer = new GitInstaller(
+            findGit: () => gitPath,
+            findWinget: () => null,
+            runProcess: (exe, args, _, _) =>
+            {
+                Assert.True(File.Exists(exe));
+                installerArgs = args;
+                gitPath = Path.Combine(targetDir, "cmd", "git.exe");
+                return Task.FromResult(new GitResult(0, "", ""));
+            },
+            fetchText: (_, _) => Task.FromResult(releaseJson),
+            downloadFile: (_, dest, _, _) =>
+            {
+                downloadedFile = dest;
+                return File.WriteAllBytesAsync(dest, fakeExe);
+            },
+            getTargetDir: () => targetDir,
+            getTempDir: () => Path.Combine(_tempDir, "tmp"));
+
+        var r = await installer.EnsureInstalledAsync();
+        Assert.True(r.InstalledNow);
+        Assert.Equal("installer", r.Method);
+        Assert.Equal(Path.Combine(targetDir, "cmd", "git.exe"), r.ExecutablePath);
+        Assert.NotNull(installerArgs);
+        Assert.Contains("/VERYSILENT", installerArgs!);
+        Assert.Contains("/CURRENTUSER", installerArgs!);
+        Assert.Contains("/DIR=" + targetDir, installerArgs!);
+        Assert.NotNull(downloadedFile);
+        Assert.False(File.Exists(downloadedFile!));   // temp installer cleaned up
+    }
+
+    [Fact]
+    public async Task Refuses_to_run_installer_when_sha256_does_not_match()
+    {
+        string releaseJson = """
+        {
+          "body": "Git-2.56.1-64-bit.exe | 0000000000000000000000000000000000000000000000000000000000000000",
+          "assets": [
+            { "name": "Git-2.56.1-64-bit.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-64-bit.exe" }
+          ]
+        }
+        """;
+
+        bool executedInstaller = false;
+        string? downloadedFile = null;
+        var installer = new GitInstaller(
+            findGit: () => null,
+            findWinget: () => null,
+            runProcess: (_, _, _, _) => { executedInstaller = true; return Task.FromResult(new GitResult(0, "", "")); },
+            fetchText: (_, _) => Task.FromResult(releaseJson),
+            downloadFile: (_, dest, _, _) => { downloadedFile = dest; return File.WriteAllBytesAsync(dest, "corrupted"u8.ToArray()); },
+            getTargetDir: () => Path.Combine(_tempDir, "Git"),
+            getTempDir: () => Path.Combine(_tempDir, "tmp"));
+
+        var ex = await Assert.ThrowsAsync<GitException>(() => installer.EnsureInstalledAsync());
+        Assert.False(executedInstaller);
+        Assert.Contains("자동으로 설치하지 못했습니다", ex.Message);
+        Assert.Contains("무결성", ex.Detail ?? "");
+        Assert.False(File.Exists(downloadedFile!));
+    }
+
+    [Fact]
+    public void SelectInstallerAsset_respects_architecture_and_trusted_urls()
+    {
+        string json = """
+        {
+          "body": "Git-2.56.1-arm64.exe | aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nGit-2.56.1-64-bit.exe | bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "assets": [
+            { "name": "Git-2.56.1-64-bit.exe", "browser_download_url": "http://evil.example/Git-2.56.1-64-bit.exe" },
+            { "name": "Git-2.56.1-arm64.exe", "browser_download_url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/Git-2.56.1-arm64.exe" }
+          ]
+        }
+        """;
+
+        var arm = GitInstaller.SelectInstallerAsset(json, Architecture.Arm64, is64BitOs: true);
+        Assert.NotNull(arm);
+        Assert.Equal("Git-2.56.1-arm64.exe", arm!.Name);
+        Assert.Equal(new string('a', 64), arm.ExpectedSha256);
+
+        var untrustedX64 = GitInstaller.SelectInstallerAsset(json, Architecture.X64, is64BitOs: true);
+        Assert.Null(untrustedX64);
     }
 }

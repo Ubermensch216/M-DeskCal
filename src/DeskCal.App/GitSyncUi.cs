@@ -26,13 +26,19 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
 {
     private const string P = "gitsync.";
     public const int DefaultInterval = 15;
+    public const string DefaultRunningStatus = "동기화하는 중… (처음에는 저장소를 받아오느라 시간이 걸립니다)";
+    private readonly GitInstaller _installer = new();
+    private bool _autoInstallFailedInSession;
 
     public bool Running { get; private set; }
+
+    /// <summary>Live status while <see cref="Running"/> is true (including automatic Git installation progress).</summary>
+    public string? ProgressStatus { get; private set; }
 
     /// <summary>Raised on the UI thread after every run: the report, or the error that stopped it.</summary>
     public event Action<GitSyncReport?, string?>? Finished;
 
-    /// <summary>Raised on the UI thread whenever Running or LastResult changes.</summary>
+    /// <summary>Raised on the UI thread whenever Running, ProgressStatus, or LastResult changes.</summary>
     public event Action? StateChanged;
 
     public GitSyncConfig Config
@@ -54,25 +60,57 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
 
     public string LastResult => settings.GetString(P + "last_result") ?? "아직 동기화하지 않았습니다.";
 
-    public async Task<(GitSyncReport? Report, string? Error)> RunAsync()
+    public async Task<(GitSyncReport? Report, string? Error)> RunAsync(bool userInitiated = true)
     {
         if (Running) return (null, "이미 동기화 중입니다.");
         var cfg = Config;
         if (cfg.Url.Length == 0) return (null, "저장소 주소를 먼저 입력하세요.");
         Running = true;
+        ProgressStatus = DefaultRunningStatus;
         StateChanged?.Invoke();
         GitSyncReport? report = null; string? error = null;
         try
         {
             var options = new GitSyncOptions(cfg.Url, cfg.Folder, WorkDir, Path.Combine(dataDir, "git-sync", "base.json"), Path.Combine(dataDir, "backup"));
-            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(15));
-            var engine = new GitCalendarSync(db, new CalendarSnapshot(db, clock, holidaysPath), new GitCli());
-            report = await Task.Run(() => engine.RunAsync(options, cts.Token));
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+            IProgress<string> progress = new Progress<string>(msg =>
+            {
+                if (!Running) return;
+                ProgressStatus = msg;
+                StateChanged?.Invoke();
+            });
+            report = await Task.Run(async () =>
+            {
+                string? gitExe = GitCli.TryFind();
+                if (gitExe is null && GitCalendarSync.IsValidUrl(options.RepoUrl) && GitCalendarSync.IsValidFolder(options.Folder))
+                {
+                    if (!userInitiated && _autoInstallFailedInSession)
+                        throw new GitException("git 프로그램을 찾을 수 없습니다. '지금 동기화'를 눌러 자동 설치를 다시 시도하거나 Git for Windows(https://git-scm.com)를 설치하세요.");
+                    try
+                    {
+                        var installed = await _installer.EnsureInstalledAsync(progress, cts.Token).ConfigureAwait(false);
+                        gitExe = installed.ExecutablePath;
+                        _autoInstallFailedInSession = false;
+                        if (installed.InstalledNow)
+                        {
+                            AppLog.Write($"git sync: Git 자동 설치 완료 ({installed.Method} -> {installed.ExecutablePath})");
+                            progress.Report("Git 설치 완료 — 저장소와 동기화하는 중…");
+                        }
+                    }
+                    catch
+                    {
+                        _autoInstallFailedInSession = true;
+                        throw;
+                    }
+                }
+                var engine = new GitCalendarSync(db, new CalendarSnapshot(db, clock, holidaysPath), new GitCli(gitExe));
+                return await engine.RunAsync(options, cts.Token).ConfigureAwait(false);
+            });
         }
         catch (GitException ex) { error = ex.Message; AppLog.Write("git sync: " + ex.Message + (ex.Detail is { } d ? "\n" + d : "")); }
         catch (OperationCanceledException) { error = "동기화가 너무 오래 걸려 중단했습니다."; }
         catch (Exception ex) { error = "동기화 중 예상하지 못한 오류: " + ex.Message; AppLog.Write("git sync: " + ex); }
-        finally { Running = false; }
+        finally { Running = false; ProgressStatus = null; }
 
         string stamp = DateTime.Now.ToString("M월 d일 HH:mm", System.Globalization.CultureInfo.GetCultureInfo("ko-KR"));
         string text = error is null ? $"{stamp} 성공 - {report!.Summary()}" + (report.Warnings.Count > 0 ? "\n" + string.Join("\n", report.Warnings.Take(3)) : "")

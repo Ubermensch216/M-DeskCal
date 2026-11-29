@@ -28,23 +28,47 @@ public sealed class GitCli
 
     public GitCli(string? executable = null) => Executable = executable ?? Find();
 
-    /// <summary>"git" on the PATH, else the usual Git for Windows locations (a program started from Explorer may have a shorter PATH).</summary>
-    private static string Find()
+    public static bool IsInstalled() => TryFind() is not null;
+
+    /// <summary>"git" on the PATH (process, user, or machine), else the usual Git for Windows locations (a program started from Explorer may have a shorter PATH).</summary>
+    public static string? TryFind()
     {
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var target in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User, EnvironmentVariableTarget.Machine })
         {
-            try { if (File.Exists(Path.Combine(dir.Trim('"'), "git.exe"))) return Path.Combine(dir.Trim('"'), "git.exe"); }
-            catch (ArgumentException) { }
+            string? pathVar;
+            try { pathVar = Environment.GetEnvironmentVariable("PATH", target); }
+            catch (Exception) { continue; }
+            if (string.IsNullOrEmpty(pathVar)) continue;
+            foreach (var dir in pathVar.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                try
+                {
+                    var candidate = Path.Combine(dir.Trim().Trim('"'), "git.exe");
+                    if (File.Exists(candidate)) return candidate;
+                }
+                catch (ArgumentException) { }
+            }
         }
         foreach (var root in new[] { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
                                      Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Programs") })
         {
             if (string.IsNullOrEmpty(root)) continue;
-            var p = Path.Combine(root, "Git", "cmd", "git.exe");
-            if (File.Exists(p)) return p;
+            foreach (var sub in new[] { Path.Combine("Git", "cmd", "git.exe"), Path.Combine("Git", "bin", "git.exe") })
+            {
+                var p = Path.Combine(root, sub);
+                if (File.Exists(p)) return p;
+            }
         }
-        return "git";
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(profile))
+        {
+            var scoop = Path.Combine(profile, "scoop", "shims", "git.exe");
+            if (File.Exists(scoop)) return scoop;
+        }
+        return null;
     }
+
+    private static string Find() => TryFind() ?? "git";
 
     public async Task<GitResult> RunAsync(string workDir, IEnumerable<string> args, CancellationToken ct, TimeSpan? timeout = null)
     {

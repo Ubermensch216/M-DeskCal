@@ -567,7 +567,7 @@ public partial class App : System.Windows.Application
             _gitTimer.Interval = TimeSpan.FromMinutes(minutes > 0 ? minutes : 5);   // when off, only look again for a changed setting
             if (minutes <= 0 || !_gitSync.Configured || _gitSync.Running || (_board?.ContentHidden ?? false)) return;
             _gitUserVisible = false;
-            await _gitSync.RunAsync();
+            await _gitSync.RunAsync(userInitiated: false);
         };
         _gitTimer.Start();
 
@@ -907,7 +907,7 @@ public partial class App : System.Windows.Application
                        () => _accuracy!.Summary(), () => _accuracy!.Reset(),
                        new AiPlusHost(() => _briefStore!.Load(), b => _briefStore!.Save(b), IndexStatus, BuildIndexAsync, () => _embedRepo!.Clear())),
         Git: new GitSyncHost(() => _gitSync!.Config, c => _gitSync!.Config = c, GitSyncFromSettings,
-                             () => _gitSync!.Running ? "동기화하는 중… (처음에는 저장소를 받아오느라 시간이 걸립니다)" : _gitSync!.LastResult,
+                             () => _gitSync!.Running ? (_gitSync.ProgressStatus ?? GitSyncCoordinator.DefaultRunningStatus) : _gitSync!.LastResult,
                              () => OpenFolder(_gitSync!.WorkDir),
                              cb => { _gitSync!.StateChanged += cb; return () => _gitSync.StateChanged -= cb; }));
 
