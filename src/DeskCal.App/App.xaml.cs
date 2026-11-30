@@ -964,13 +964,6 @@ public partial class App : System.Windows.Application
             AfterImport, day => _board!.GoTo(day), day => _board!.NewEvent(day)));
     }
 
-    /// <summary>A topic and a day become a row of review to-dos on growing intervals.</summary>
-    private void OpenReviewPlan()
-    {
-        if (!EnsureUnlocked()) return;
-        ReviewPlanWindow.ShowOrActivate(MakeReviewPlanHost());
-    }
-
     private ReviewPlanHost MakeReviewPlanHost() => new(
         _mcpChanges!, _batch!, () => DateOnly.FromDateTime(DateTime.Today), IsNonWorkingDay,
         () => _countdowns!.List().Where(c => !c.Lunar && DeskCal.Core.CountdownCalc.TryParseDate(c.Date, out var d) && d >= DateOnly.FromDateTime(DateTime.Today))
@@ -1010,7 +1003,6 @@ public partial class App : System.Windows.Application
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupTools, "일정 · 도구", topDivider: false));
         menu.Items.Add(Entry("새 일정 (오늘)", ModernUi.Icons.CalendarPlus, () => OnHotkey(HotkeyAction.NewEvent)));
         menu.Items.Add(Entry("캘린더 채팅", ModernUi.Icons.Sparkles, () => OpenCalendarChat()));
-        menu.Items.Add(Entry("복습 계획 만들기", ModernUi.Icons.RepeatPlan, OpenReviewPlan));
         menu.Items.Add(Entry("미완료 정리", ModernUi.Icons.Rollover, OpenRollover));
         menu.Items.Add(Entry("오늘 브리핑", ModernUi.Icons.Briefing, () => OpenBriefing(tab: BriefingTab.Today)));
         menu.Items.Add(Entry("기간 리포트", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
@@ -1085,7 +1077,6 @@ public partial class App : System.Windows.Application
         // 1. 검색 · 일정 탐색
         menu.Items.Add("캘린더 채팅…", null, (_, _) => OpenCalendarChat());
         menu.Items.Add("새 일정 (오늘)…", null, (_, _) => OnHotkey(HotkeyAction.NewEvent));
-        menu.Items.Add("복습 계획 만들기…", null, (_, _) => OpenReviewPlan());
         menu.Items.Add("미완료 정리…", null, (_, _) => OpenRollover());
         menu.Items.Add("오늘 브리핑 · 기간 리포트…", null, (_, _) => OpenBriefing(tab: BriefingTab.Today));
         menu.Items.Add("기간 리포트 (월간·분기·연간)…", null, (_, _) => OpenBriefing(tab: BriefingTab.Period));
