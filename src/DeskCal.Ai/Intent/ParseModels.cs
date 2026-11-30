@@ -7,7 +7,8 @@ public enum ParseSource { Rules, Llm }
 /// <summary>What was understood from a sentence. <see cref="Date"/> is null when no date could be found (it is never guessed).</summary>
 public sealed record ParsedEvent(
     string Title, DateOnly? Date, TimeOnly? Start, DateOnly? EndDate, TimeOnly? End,
-    RecurrenceRule Rule, IReadOnlyList<int> ReminderMinutes, IReadOnlyList<string> Notes)
+    RecurrenceRule Rule, IReadOnlyList<int> ReminderMinutes, IReadOnlyList<string> Notes,
+    IReadOnlyList<string>? Tags = null)
 {
     public bool AllDay => Start is null;
 

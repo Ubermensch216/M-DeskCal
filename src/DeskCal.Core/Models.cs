@@ -8,15 +8,23 @@ public sealed class SystemClock : IClock
     public long NowMs => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 }
 
+public enum ItemKind { Todo = 0, Journal = 1 }
+
 /// <summary>
-/// Text/to-do entry that lives in a calendar day cell. <see cref="Day"/> is "yyyy-MM-dd".
+/// Text/to-do or topic-journal entry that lives in a calendar day cell. <see cref="Day"/> is "yyyy-MM-dd".
 /// <see cref="SeriesId"/> is set on items that were created by a repeat rule (every occurrence is an ordinary item of its own);
 /// <see cref="CountdownId"/> links the item to the D-day it counts down to.
+/// When <see cref="Kind"/> is <see cref="ItemKind.Journal"/>, the entry is managed alongside to-dos in the same day cell
+/// but excluded from completion rates and overdue rollover.
 /// </summary>
 public sealed record Item(
     string Id, string Day, string Content, string? BgColor, int Sort, bool Done,
     long CreatedAt, long UpdatedAt, bool Deleted = false, string? TextColor = null,
-    string? SeriesId = null, string? CountdownId = null);
+    string? SeriesId = null, string? CountdownId = null,
+    ItemKind Kind = ItemKind.Todo, int? Rating = null, double? MetricValue = null, string? SourceEventId = null)
+{
+    public bool IsJournal => Kind == ItemKind.Journal;
+}
 
 /// <summary>Event with optional recurrence. Start/End are ISO-8601 strings (UTC unless <see cref="AllDay"/>).</summary>
 public sealed record EventEntry(

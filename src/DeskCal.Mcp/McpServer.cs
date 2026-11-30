@@ -26,6 +26,7 @@ public sealed partial class McpServer
     private readonly NoteRepository _notes;
     private readonly TimetableRepository _timetable;
     private readonly ActivityRepository _activity;
+    private readonly TagRepository _tags;
     private readonly SettingsStore _settings;
     private readonly McpRepository _mcp;
     private readonly McpChanges _changes;
@@ -45,10 +46,11 @@ public sealed partial class McpServer
         _notes = new NoteRepository(db, clock);
         _timetable = new TimetableRepository(db, clock);
         _activity = new ActivityRepository(db, clock);
+        _tags = new TagRepository(db, clock);
         _settings = new SettingsStore(db);
         _mcp = new McpRepository(db, clock);
         _changes = new McpChanges(db, clock, isDayOff);
-        _search = new SearchService(_items, _events, isDayOff);
+        _search = new SearchService(_items, _events, isDayOff, _tags);
         _lock = new ContentLockStore(_settings);
         _isDayOff = isDayOff;
         _days = days ?? new KoreanDays();
@@ -184,11 +186,11 @@ public sealed partial class McpServer
         var tools = new JsonArray
         {
             Tool("list_events", "기간 안의 일정을 날짜순으로 돌려줍니다 (반복 일정은 해당 날짜마다 펼쳐서). 최대 366일.",
-                Schema(new JsonObject { ["from"] = Str(day), ["to"] = Str(day) }, "from", "to")),
+                Schema(new JsonObject { ["from"] = Str(day), ["to"] = Str(day), ["tag"] = Str("주제 이름 또는 id 필터 (선택)") }, "from", "to")),
             Tool("list_items", "기간 안의 날짜 칸 할 일·메모를 돌려줍니다. 최대 366일.",
-                Schema(new JsonObject { ["from"] = Str(day), ["to"] = Str(day) }, "from", "to")),
-            Tool("search", "일정과 할 일을 글자로 찾습니다 (공백으로 나눈 모든 단어가 들어 있어야 함). 최대 50건.",
-                Schema(new JsonObject { ["text"] = Str("찾을 글자"), ["from"] = Str(day + " (선택)"), ["to"] = Str(day + " (선택)") }, "text")),
+                Schema(new JsonObject { ["from"] = Str(day), ["to"] = Str(day), ["tag"] = Str("주제 이름 또는 id 필터 (선택)") }, "from", "to")),
+            Tool("search", "일정과 할 일을 글자나 #주제로 찾습니다 (공백으로 나눈 모든 단어가 들어 있어야 함). 최대 50건.",
+                Schema(new JsonObject { ["text"] = Str("찾을 글자 (#주제 포함 가능)"), ["from"] = Str(day + " (선택)"), ["to"] = Str(day + " (선택)"), ["tag"] = Str("주제 이름 필터 (선택)") }, "text")),
             Tool("get_request_status", "이전에 만든 변경 요청이 승인되었는지 확인합니다.",
                 Schema(new JsonObject { ["id"] = Str("요청 id") }, "id")),
             Tool("create_event", "일정을 추가하는 요청을 만듭니다." + queued,
@@ -197,6 +199,7 @@ public sealed partial class McpServer
                     ["title"] = Str("제목"), ["start"] = Str(when), ["end"] = Str(when + " (선택, start 와 같은 형식)"),
                     ["body"] = Str("메모 (선택)"), ["rrule"] = Str(RRuleHelp + " (선택)"),
                     ["reminder_minutes"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "integer" }, ["description"] = "시작 몇 분 전에 알릴지 (선택, 최대 5개)" },
+                    ["tags"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "주제 이름 목록 (선택, 첫 번째가 주 주제)" },
                 }, "title", "start")),
             Tool("update_event", "일정을 고치는 요청을 만듭니다. 주어진 항목만 바꿉니다 (end 나 rrule 을 빈 문자열로 주면 지웁니다)." + queued,
                 Schema(new JsonObject
@@ -204,13 +207,24 @@ public sealed partial class McpServer
                     ["id"] = Str("일정 id (list_events 에서)"), ["title"] = Str("새 제목"), ["start"] = Str(when), ["end"] = Str(when),
                     ["body"] = Str("새 메모"), ["rrule"] = Str(RRuleHelp),
                     ["reminder_minutes"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "integer" } },
+                    ["tags"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" } },
                 }, "id")),
             Tool("delete_event", "일정을 지우는 요청을 만듭니다 (반복 일정은 전체)." + queued,
                 Schema(new JsonObject { ["id"] = Str("일정 id") }, "id")),
             Tool("add_item", "날짜 칸에 할 일을 추가하는 요청을 만듭니다." + queued,
-                Schema(new JsonObject { ["day"] = Str(day), ["content"] = Str("내용") }, "day", "content")),
+                Schema(new JsonObject
+                {
+                    ["day"] = Str(day), ["content"] = Str("내용"),
+                    ["tags"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "주제 이름 목록 (선택)" },
+                }, "day", "content")),
             Tool("set_item_done", "할 일의 완료 여부를 바꾸는 요청을 만듭니다." + queued,
                 Schema(new JsonObject { ["id"] = Str("할 일 id (list_items 에서)"), ["done"] = new JsonObject { ["type"] = "boolean" } }, "id", "done")),
+            Tool("set_tags", "일정이나 할 일의 주제(#태그)를 설정하거나 해제하는 요청을 만듭니다." + queued,
+                Schema(new JsonObject
+                {
+                    ["entity"] = Str("'event' 또는 'item'"), ["id"] = Str("대상 id"),
+                    ["tags"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "설정할 주제 이름 배열 (빈 배열이면 해제)" },
+                }, "entity", "id", "tags")),
         };
         foreach (var t in ExtraTools()) tools.Add(t);
         return tools;
@@ -279,25 +293,48 @@ public sealed partial class McpServer
     {
         var (from, to) = Range(a);
         var list = EventOccurrences.Expand(_events.GetAllActive(), _events.GetExceptions(), from, to, _isDayOff);
-        return Listing("events", list.Take(300).Select(EventRow), list.Count, 300);
+        var tagMap = _tags.GetAllEntityTags(EntityNames.Event);
+        if (Opt(a, "tag") is { } wanted)
+        {
+            string key = TagSyntax.CanonicalKey(wanted);
+            list = list.Where(o => tagMap.TryGetValue(o.Event.Id, out var tl) && tl.Any(t => TagSyntax.CanonicalKey(t.Name) == key || t.Id == wanted)).ToList();
+        }
+        return Listing("events", list.Take(300).Select(o => EventRow(o, tagMap.GetValueOrDefault(o.Event.Id))), list.Count, 300);
     }
 
-    private static JsonObject EventRow(EventOccurrence o) => new()
+    private static JsonObject EventRow(EventOccurrence o, List<Tag>? tags = null)
     {
-        ["id"] = o.Event.Id, ["title"] = o.Event.Title,
-        ["date"] = o.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-        ["start_time"] = o.StartTime?.ToString("HH\\:mm", CultureInfo.InvariantCulture),
-        ["end_date"] = o.IsMultiDay ? o.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
-        ["end_time"] = o.EndTime?.ToString("HH\\:mm", CultureInfo.InvariantCulture),
-        ["all_day"] = o.IsAllDay, ["repeats"] = RecurrenceRule.From(o.Event).IsRepeating,
-        ["body"] = o.Event.Body.Ellipsize(500),
-    };
+        var row = new JsonObject
+        {
+            ["id"] = o.Event.Id, ["title"] = o.Event.Title,
+            ["date"] = o.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            ["start_time"] = o.StartTime?.ToString("HH\\:mm", CultureInfo.InvariantCulture),
+            ["end_date"] = o.IsMultiDay ? o.EndDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : null,
+            ["end_time"] = o.EndTime?.ToString("HH\\:mm", CultureInfo.InvariantCulture),
+            ["all_day"] = o.IsAllDay, ["repeats"] = RecurrenceRule.From(o.Event).IsRepeating,
+            ["body"] = o.Event.Body.Ellipsize(500),
+        };
+        if (tags is { Count: > 0 }) row["tags"] = new JsonArray(tags.Select(t => (JsonNode)JsonValue.Create(t.Name)!).ToArray());
+        return row;
+    }
 
     private string ListItems(JsonObject a)
     {
         var (from, to) = Range(a);
         var list = _items.GetRange(from.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), to.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
-        var rows = list.Take(500).Select(i => new JsonObject { ["id"] = i.Id, ["day"] = i.Day, ["content"] = i.Content, ["done"] = i.Done });
+        var tagMap = _tags.GetAllEntityTags(EntityNames.Item);
+        if (Opt(a, "tag") is { } wanted)
+        {
+            string key = TagSyntax.CanonicalKey(wanted);
+            list = list.Where(i => tagMap.TryGetValue(i.Id, out var tl) && tl.Any(t => TagSyntax.CanonicalKey(t.Name) == key || t.Id == wanted)).ToList();
+        }
+        var rows = list.Take(500).Select(i =>
+        {
+            var row = new JsonObject { ["id"] = i.Id, ["day"] = i.Day, ["content"] = i.Content, ["done"] = i.Done };
+            if (tagMap.TryGetValue(i.Id, out var tl) && tl.Count > 0)
+                row["tags"] = new JsonArray(tl.Select(t => (JsonNode)JsonValue.Create(t.Name)!).ToArray());
+            return row;
+        });
         return Listing("items", rows, list.Count, 500);
     }
 
@@ -308,7 +345,8 @@ public sealed partial class McpServer
         DateOnly? from = null, to = null;
         if (a["from"] is not null) { if (!CountdownCalc.TryParseDate(Arg(a, "from"), out var f)) throw new McpArgumentException("from 형식 오류"); from = f; }
         if (a["to"] is not null) { if (!CountdownCalc.TryParseDate(Arg(a, "to"), out var t)) throw new McpArgumentException("to 형식 오류"); to = t; }
-        var hits = _search.Run(new SearchQuery(text, from, to), limit: 50);
+        IReadOnlyList<string>? tagFilter = Opt(a, "tag") is { } wt ? [wt] : null;
+        var hits = _search.Run(new SearchQuery(text, from, to, TagNames: tagFilter), limit: 50);
         var rows = hits.Select(h => new JsonObject
         {
             ["kind"] = h.Kind == SearchKind.Event ? "event" : "item", ["id"] = h.Id,

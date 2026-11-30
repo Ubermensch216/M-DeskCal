@@ -46,9 +46,9 @@ public class McpServerTests : IDisposable
     public void Tools_are_listed_with_schemas_and_the_change_tools_say_they_need_approval()
     {
         var tools = Rpc("tools/list")["result"]!["tools"]!.AsArray();
-        Assert.Equal(["list_events", "list_items", "search", "get_request_status", "create_event", "update_event", "delete_event", "add_item", "set_item_done",
+        Assert.Equal(["list_events", "list_items", "search", "get_request_status", "create_event", "update_event", "delete_event", "add_item", "set_item_done", "set_tags",
                       "list_countdowns", "list_notes", "get_note", "get_timetable", "find_free_time", "korean_calendar_info", "lunar_to_solar", "get_day_summary",
-                      "get_activity_summary", "list_overdue_items", "create_countdown", "add_note", "move_item"],
+                      "get_activity_summary", "list_overdue_items", "list_tags", "get_period_report", "create_countdown", "add_note", "move_item"],
             tools.Select(t => t!["name"]!.GetValue<string>()));
         Assert.All(tools, t => Assert.Equal("object", t!["inputSchema"]!["type"]!.GetValue<string>()));
         Assert.All(tools.Where(t => McpChanges.WriteTools.Contains(t!["name"]!.GetValue<string>())), t => Assert.Contains("승인", t!["description"]!.GetValue<string>()));

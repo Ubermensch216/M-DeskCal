@@ -135,7 +135,7 @@ public class CsvExchangeTests
     public void Written_file_starts_with_the_header_and_uses_crlf()
     {
         var csv = CsvExchange.Write(Ex.Bundle([Ex.Item("2026-11-09", "x")]));
-        Assert.StartsWith("type,date,start_time,end_date,end_time,all_day,title,body,done,color,bg_color,rrule,ext_rule,exceptions,reminders,id\r\n", csv);
+        Assert.StartsWith("type,date,start_time,end_date,end_time,all_day,title,body,done,color,bg_color,rrule,ext_rule,exceptions,reminders,id,tags\r\n", csv);
     }
 
     [Fact]

@@ -12,7 +12,7 @@ namespace DeskCal.Data;
 public sealed class McpChanges(DeskCalDb db, IClock clock, Func<DateOnly, bool>? isDayOff = null)
 {
     public static readonly IReadOnlyList<string> WriteTools =
-        ["create_event", "update_event", "delete_event", "add_item", "set_item_done", "create_countdown", "add_note", "move_item"];
+        ["create_event", "update_event", "delete_event", "add_item", "set_item_done", "create_countdown", "add_note", "move_item", "set_tags"];
 
     public const int MaxTitle = 500, MaxBody = 20000, MaxItem = 2000, MaxReminders = 5, MaxCountdownTitle = 200, MaxNoteTitle = 200;
 
@@ -30,6 +30,7 @@ public sealed class McpChanges(DeskCalDb db, IClock clock, Func<DateOnly, bool>?
     private readonly CountdownRepository _countdowns = new(db, clock);
     private readonly NoteRepository _notes = new(db, clock);
     private readonly EventSeriesService _series = new(db, clock, isDayOff);
+    private readonly TagRepository _tags = new(db, clock);
 
     /// <summary>Is this a request that can be queued? <c>Summary</c> is the sentence the user reads when deciding.</summary>
     public (string? Error, string Summary) Validate(string tool, JsonElement args)
@@ -75,16 +76,28 @@ public sealed class McpChanges(DeskCalDb db, IClock clock, Func<DateOnly, bool>?
             case "create_event":
             {
                 var draft = DraftFrom(a, null);
-                string summary = $"일정 추가: {Clip(draft.Title)} ({Describe(draft)})";
-                var created = apply ? _series.Create(draft) : null;
+                var tagNames = ReadTagNames(a);
+                string tagSuffix = tagNames is { Count: > 0 } ? " " + string.Join(" ", tagNames.Select(t => "#" + t)) : "";
+                string summary = $"일정 추가: {Clip(draft.Title)} ({Describe(draft)}){tagSuffix}";
+                EventEntry? created = null;
+                if (apply)
+                {
+                    var ids = tagNames?.Select(n => _tags.GetOrCreate(n).Id).ToList();
+                    created = _series.Create(draft with { TagIds = ids });
+                }
                 return new(summary, created is null ? null : "event", created?.Id);
             }
             case "update_event":
             {
                 var e = Existing(a);
                 var draft = DraftFrom(a, EventDraft.From(e, new ReminderRepository(db, clock).GetByOwner(ReminderOwner.Event, e.Id)));
+                var tagNames = ReadTagNames(a);
                 string summary = $"일정 수정: {Clip(e.Title)} → {Clip(draft.Title)} ({Describe(draft)})";
-                if (apply) _series.UpdateAll(e.Id, draft);
+                if (apply)
+                {
+                    var ids = tagNames is not null ? tagNames.Select(n => _tags.GetOrCreate(n).Id).ToList() : null;
+                    _series.UpdateAll(e.Id, draft with { TagIds = ids });
+                }
                 return new(summary);
             }
             case "delete_event":
@@ -100,8 +113,16 @@ public sealed class McpChanges(DeskCalDb db, IClock clock, Func<DateOnly, bool>?
                 if (!CountdownCalc.TryParseDate(day, out var d)) throw new McpArgumentException("day 는 yyyy-MM-dd 형식이어야 합니다.");
                 string content = Text(a, "content", required: true, MaxItem)!.ReplaceLineEndings(" ").Trim();
                 if (content.Length == 0) throw new McpArgumentException("content 가 비어 있습니다.");
-                var added = apply ? _items.Add(CountdownCalc.Format(d), content) : null;
-                return new($"할 일 추가: {CountdownCalc.Format(d)} — {Clip(content)}", added is null ? null : "item", added?.Id);
+                var tagNames = ReadTagNames(a);
+                string tagSuffix = tagNames is { Count: > 0 } ? " " + string.Join(" ", tagNames.Select(t => "#" + t)) : "";
+                Item? added = null;
+                if (apply)
+                {
+                    added = _items.Add(CountdownCalc.Format(d), content);
+                    if (tagNames is { Count: > 0 })
+                        _tags.SetEntityTags(EntityNames.Item, added.Id, tagNames.Select(n => _tags.GetOrCreate(n).Id));
+                }
+                return new($"할 일 추가: {CountdownCalc.Format(d)} — {Clip(content)}{tagSuffix}", added is null ? null : "item", added?.Id);
             }
             case "set_item_done":
             {
@@ -152,9 +173,51 @@ public sealed class McpChanges(DeskCalDb db, IClock clock, Func<DateOnly, bool>?
                 var note = apply ? _notes.Add(title, content) : null;
                 return new(summary, note is null ? null : "note", note?.Id);
             }
+            case "set_tags":
+            {
+                string entity = (Text(a, "entity", required: true, 16) ?? "").Trim().ToLowerInvariant();
+                if (entity is not (EntityNames.Item or EntityNames.Event))
+                    throw new McpArgumentException("entity 는 'item' 또는 'event' 여야 합니다.");
+                string id = Text(a, "id", required: true, 64)!;
+                string label;
+                if (entity == EntityNames.Item)
+                {
+                    var item = _items.Get(id);
+                    if (item is null || item.Deleted) throw new McpArgumentException("해당 할 일을 찾을 수 없습니다.");
+                    label = Clip(item.Content);
+                }
+                else
+                {
+                    var ev = _events.Get(id);
+                    if (ev is null || ev.Deleted) throw new McpArgumentException("해당 일정을 찾을 수 없습니다.");
+                    label = Clip(ev.Title);
+                }
+                var tagNames = ReadTagNames(a) ?? [];
+                string summary = tagNames.Count == 0
+                    ? $"주제 해제: {label}"
+                    : $"주제 설정: {label} → {string.Join(" ", tagNames.Select(t => "#" + t))}";
+                if (apply) _tags.SetEntityTags(entity, id, tagNames.Select(n => _tags.GetOrCreate(n).Id));
+                return new(summary);
+            }
             default:
                 throw new McpArgumentException($"알 수 없는 변경 종류입니다: {tool}");
         }
+    }
+
+    private static List<string>? ReadTagNames(JsonElement a)
+    {
+        if (!a.TryGetProperty("tags", out var el) || el.ValueKind == JsonValueKind.Null) return null;
+        if (el.ValueKind != JsonValueKind.Array || el.GetArrayLength() > 10)
+            throw new McpArgumentException("tags 는 주제 이름 문자열 배열(최대 10개)이어야 합니다.");
+        var list = new List<string>();
+        foreach (var item in el.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.String) throw new McpArgumentException("tags 원소는 문자열이어야 합니다.");
+            string? norm = TagSyntax.NormalizeName(item.GetString());
+            if (norm is null) throw new McpArgumentException($"올바르지 않은 주제 이름입니다: '{item.GetString()}'");
+            if (!list.Contains(norm, StringComparer.OrdinalIgnoreCase)) list.Add(norm);
+        }
+        return list;
     }
 
     private static bool OptionalBool(JsonElement a, string name)

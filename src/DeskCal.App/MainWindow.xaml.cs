@@ -724,10 +724,46 @@ public partial class MainWindow : Window
     private int _busy;                                  // > 0 while an option popup/dialog has the focus: the board must not commit the editor then
     private SettingsStore? _store;
     private ItemSeriesRepository? _itemSeries;
+    private TagRepository? _tags;
+    private HashAutocomplete? _editorTagAutocomplete;
+    private Dictionary<string, List<Tag>> _eventTags = [];
+    private Dictionary<string, List<Tag>> _itemTags = [];
+    private string? _filterTagId;
+    private bool _filterDimMode;
+    private bool _hidePrivateTags;
     private DateOnly _extendedOn;
+
+    internal string? FilterTagId => _filterTagId;
+    internal bool FilterDimMode => _filterDimMode;
+    internal bool HidePrivateTags => _hidePrivateTags;
+
+    internal void SetTopicFilter(string? tagId, bool dimMode = false)
+    {
+        _filterTagId = tagId;
+        _filterDimMode = dimMode;
+        Render();
+    }
+
+    internal void SetHidePrivateTags(bool hide)
+    {
+        _hidePrivateTags = hide;
+        Render();
+    }
+
+    private void TopicFilterBadge_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        SetTopicFilter(null, _filterDimMode);
+    }
 
     internal void SetSettingsStore(SettingsStore store) => _store = store;
     internal void SetItemSeries(ItemSeriesRepository series) { _itemSeries = series; Render(); }
+    internal void SetTags(TagRepository tags)
+    {
+        _tags = tags;
+        _editorTagAutocomplete ??= HashAutocomplete.AttachToRichTextBox(EditorBox, () => _tags?.List(includeArchived: false) ?? []);
+        Render();
+    }
 
     /// <summary>Raised when the editor created, changed or removed a D-day, so the desktop cards can be redrawn.</summary>
     internal event Action? CountdownsChanged;
@@ -765,15 +801,21 @@ public partial class MainWindow : Window
         EditorBox.Document = doc;
     }
 
-    /// <summary>Show the items as lines (colour, strike-through and cell colour included).</summary>
+    /// <summary>Show the items as lines (colour, strike-through, cell colour and inline #tags included).</summary>
     private void LoadEditor(IReadOnlyList<Item> items)
     {
         _editorItems = items.ToList();
         _knownLines.Clear();
+        var tagMap = _tags is not null && items.Count > 0
+            ? _tags.GetEntityTagsBulk(EntityNames.Item, items.Select(i => i.Id))
+            : [];
         var doc = NewDocument();
         foreach (var it in items)
         {
-            var p = new Paragraph(new Run(it.Content));
+            string lineText = tagMap.TryGetValue(it.Id, out var tlist) && tlist.Count > 0
+                ? TagSyntax.FormatInline(it.Content, tlist.Select(t => t.Name))
+                : it.Content;
+            var p = new Paragraph(new Run(lineText));
             StyleLine(p, it);
             doc.Blocks.Add(p);
         }
@@ -810,6 +852,9 @@ public partial class MainWindow : Window
         var it = CurrentLineItem();
         void Tint(TextBlock glyph, bool on) => glyph.Foreground = on ? Brush("#6EA8FF", Colors.CornflowerBlue) : Brush("#B8C4D6", Colors.LightGray);
         Tint(GlyphDone, it?.Done == true);
+        Tint(GlyphTag, it is not null && _tags is not null && _tags.GetEntityTagIds(EntityNames.Item, it.Id).Count > 0);
+        Tint(GlyphJournal, it?.IsJournal == true);
+        BtnJournal.ToolTip = it?.IsJournal == true ? "할 일로 전환" : "일지(기록)로 전환 — 완료율·미완료 정리에서 제외";
         Tint(GlyphColor, it?.TextColor is not null || it?.BgColor is not null || (_editingDay is { } ed && GetCellBg(ed) is not null));
         Tint(GlyphRepeat, it?.SeriesId is not null);
         Tint(GlyphReminder, it is not null && _itemsWithReminder.Contains(it.Id));
@@ -821,6 +866,72 @@ public partial class MainWindow : Window
     /// Save the typed text now (the editor stays open, its lines are redrawn from the saved items) and return the item of the line the
     /// caret was on; null (with a hint) when that line is empty.
     /// </summary>
+    private IReadOnlyList<Item> SaveEditorLines(DateOnly day, IReadOnlyList<string> rawLines)
+    {
+        if (_items is null) return [];
+        if (_tags is null) return _items.ReplaceDay(DayKey(day), rawLines);
+
+        var parsedLines = new List<(string Clean, IReadOnlyList<string> TagNames)>();
+        var allParsedNames = new List<string>();
+        foreach (var raw in rawLines)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) continue;
+            var pr = TagSyntax.Parse(raw);
+            if (pr.TagNames.Count > 0) allParsedNames.AddRange(pr.TagNames);
+            parsedLines.Add((pr.CleanText.Length > 0 ? pr.CleanText : raw.Trim(), pr.TagNames));
+        }
+
+        // Resolve any unknown #tags once per save (not per line)
+        var resolvedByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        var skippedKeys = new HashSet<string>(StringComparer.Ordinal);
+        if (allParsedNames.Count > 0)
+        {
+            _busy++;
+            try
+            {
+                var (ids, skipped) = TagUi.ResolveInlineTags(this, _tags, _settings.UnknownTag, allParsedNames.Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+                foreach (var tid in ids)
+                    if (_tags.Get(tid) is { } t) resolvedByKey[TagSyntax.CanonicalKey(t.Name)] = t.Id;
+                foreach (var sk in skipped) skippedKeys.Add(TagSyntax.CanonicalKey(sk));
+            }
+            finally { _busy--; }
+        }
+
+        var finalContents = new List<string>(parsedLines.Count);
+        var lineTagIds = new List<List<string>>(parsedLines.Count);
+        foreach (var (clean, tagNames) in parsedLines)
+        {
+            var ids = new List<string>();
+            var keepSkipped = new List<string>();
+            foreach (var name in tagNames)
+            {
+                string key = TagSyntax.CanonicalKey(name);
+                if (resolvedByKey.TryGetValue(key, out var tid))
+                {
+                    if (!ids.Contains(tid, StringComparer.Ordinal)) ids.Add(tid);
+                }
+                else if (skippedKeys.Contains(key))
+                {
+                    keepSkipped.Add(name);
+                }
+            }
+            finalContents.Add(keepSkipped.Count == 0 ? clean : TagSyntax.FormatInline(clean, keepSkipped));
+            lineTagIds.Add(ids);
+        }
+
+        var saved = _items.ReplaceDay(DayKey(day), finalContents);
+        for (int i = 0; i < saved.Count && i < lineTagIds.Count; i++)
+        {
+            bool changed = _tags.SetEntityTags(EntityNames.Item, saved[i].Id, lineTagIds[i]);
+            if (changed && !saved[i].IsJournal && !saved[i].Done && lineTagIds[i].Count > 0)
+            {
+                var primary = _tags.Get(lineTagIds[i][0]);
+                if (primary?.Journal?.DefaultJournal == true) _items.SetKind(saved[i].Id, ItemKind.Journal);
+            }
+        }
+        return _items.GetByDay(DayKey(day));
+    }
+
     private Item? SyncEditor()
     {
         if (_editingDay is not { } day || _items is null) return null;
@@ -831,7 +942,7 @@ public partial class MainWindow : Window
         int offset = para < 0 ? 0 : new TextRange(caretLine!.ContentStart, EditorBox.CaretPosition).Text.Length;
         int lineNo = para >= 0 && texts[para].Trim().Length > 0 ? texts.Take(para).Count(t => t.Trim().Length > 0) : -1;
 
-        var items = _items.ReplaceDay(DayKey(day), texts);
+        var items = SaveEditorLines(day, texts);
         LoadEditor(items);
         if (lineNo < 0 || lineNo >= items.Count)
         {
@@ -841,7 +952,7 @@ public partial class MainWindow : Window
         }
         var target = Lines()[lineNo];
         var start = target.ContentStart.GetInsertionPosition(LogicalDirection.Forward);
-        EditorBox.CaretPosition = start.GetPositionAtOffset(Math.Min(offset, items[lineNo].Content.Length)) ?? start;
+        EditorBox.CaretPosition = start.GetPositionAtOffset(Math.Min(offset, ParagraphText(target).Length)) ?? start;
         EditorHint.Text = DefaultEditorHint;
         return items[lineNo];
     }
@@ -891,6 +1002,32 @@ public partial class MainWindow : Window
     }
 
     private void OptDone_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; DoneAtCaret(); }
+
+    private void OptTag_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (_tags is null || SyncEditor() is not { } it) return;
+        _busy++;
+        TagPickerPopup.Show(BtnTag, _tags, _tags.GetEntityTagIds(EntityNames.Item, it.Id),
+            updated =>
+            {
+                _tags.SetEntityTags(EntityNames.Item, it.Id, updated);
+                if (!it.IsJournal && !it.Done && updated.Count > 0 && _tags.Get(updated[0])?.Journal?.DefaultJournal == true)
+                    _items?.SetKind(it.Id, ItemKind.Journal);
+                if (_editingDay is { } d && _items is not null) LoadEditor(_items.GetByDay(DayKey(d)));
+                Render();
+                UpdateToolbar();
+            },
+            () => { _busy--; Dispatcher.BeginInvoke(() => { Activate(); EditorBox.Focus(); }); });
+    }
+
+    private void OptJournal_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (_items is null || SyncEditor() is not { } it) return;
+        _items.SetKind(it.Id, it.IsJournal ? ItemKind.Todo : ItemKind.Journal);
+        AfterOption(it.Id);
+    }
 
     private void DoneAtCaret()
     {
@@ -1006,10 +1143,11 @@ public partial class MainWindow : Window
     internal void CommitEditor()
     {
         if (_editingDay is not { } day) return;
+        _editorTagAutocomplete?.Hide();
         var lines = ReadEditorLines();
         _editingDay = null;
         EditorLayer.Visibility = Visibility.Collapsed;
-        _items?.ReplaceDay(DayKey(day), lines);
+        SaveEditorLines(day, lines);
         Render();
         SendBack();
     }
@@ -1017,6 +1155,7 @@ public partial class MainWindow : Window
     private void CancelEditor()
     {
         if (_editingDay is null) return;
+        _editorTagAutocomplete?.Hide();
         _editingDay = null;
         EditorLayer.Visibility = Visibility.Collapsed;
         SendBack();
@@ -1055,6 +1194,8 @@ public partial class MainWindow : Window
         var eventsByDay = _contentHidden ? [] : LoadEvents(grid);
         _itemsWithReminder = _contentHidden ? [] : LoadItemReminderIds();
         _eventsWithReminder = _contentHidden ? [] : LoadEventReminderIds();
+        _eventTags = _contentHidden || _tags is null ? [] : _tags.GetAllEntityTags(EntityNames.Event);
+        _itemTags = _contentHidden || _tags is null ? [] : _tags.GetAllEntityTags(EntityNames.Item);
         _cellBgs = _contentHidden ? [] : LoadCellBgs();
         _cells.Clear();
         ApplySkin();
@@ -1081,7 +1222,21 @@ public partial class MainWindow : Window
         if (!_syncRunning) SyncIcon.Stroke = text;
         RenderSyncResult();
         MonthTitle.FontSize = s.FontSize + 7;
-        MonthTitle.Text = FormatTitle(grid, culture) + (_contentHidden ? "  🔒" : "");
+        MonthTitle.Text = FormatTitle(grid, culture) + (_contentHidden ? "  🔒" : _hidePrivateTags ? "  👁" : "");
+        var activeFilterTag = _filterTagId is not null && _tags is not null ? _tags.Get(_filterTagId) : null;
+        if (activeFilterTag is not null && !activeFilterTag.Deleted)
+        {
+            TopicFilterText.Text = (_filterDimMode ? $"#{activeFilterTag.Name} 강조 중  ✕" : $"#{activeFilterTag.Name}만 표시 중  ✕");
+            var fc = UiColors.Parse(activeFilterTag.Color, Color.FromRgb(0x2F, 0x8C, 0xFF));
+            TopicFilterBadge.Background = new SolidColorBrush(WithAlpha(fc, 0x66));
+            TopicFilterBadge.BorderBrush = new SolidColorBrush(WithAlpha(fc, 0xCC));
+            TopicFilterBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            if (_filterTagId is not null) _filterTagId = null;
+            TopicFilterBadge.Visibility = Visibility.Collapsed;
+        }
 
         // grid
         GridHost.Children.Clear();
@@ -1333,10 +1488,22 @@ public partial class MainWindow : Window
         {
             double itemSize = Math.Max(9, size - 4);
             foreach (var occ in events)
-                stack.Children.Add(MakeEventLine(occ, cell.Date, text, font, itemSize));
+            {
+                bool matches = MatchesTopicFilter(_eventTags.GetValueOrDefault(occ.Event.Id));
+                if (!matches && !_filterDimMode) continue;
+                var el = MakeEventLine(occ, cell.Date, text, font, itemSize);
+                if (!matches) el.Opacity = 0.25;
+                stack.Children.Add(el);
+            }
             int n = 0;
             foreach (var item in shown)
-                stack.Children.Add(MakeLine(item, ++n, s, text, font, itemSize, cell.Date));
+            {
+                bool matches = MatchesTopicFilter(_itemTags.GetValueOrDefault(item.Id));
+                if (!matches && !_filterDimMode) continue;
+                var el = MakeLine(item, ++n, s, text, font, itemSize, cell.Date);
+                if (!matches) el.Opacity = 0.25;
+                stack.Children.Add(el);
+            }
         }
         border.Child = stack;
 
@@ -1344,8 +1511,16 @@ public partial class MainWindow : Window
         if (info?.Lunar is { } lunar) tip.Add($"음력 {lunar.ToShortString()}");
         if (info?.Term is { } term) tip.Add($"{term.Name} ({term.Kst:M/d HH:mm})");
         if (info is not null) tip.AddRange(info.Holidays.Select(h => h.IsDayOff ? $"{h.Name} (휴일)" : h.Name));
-        tip.AddRange(events.Select(o => "◷ " + (o.StartTime is { } st ? $"{st:HH:mm} " : "") + o.Event.Title));
-        tip.AddRange(items.Select(i => (i.Done ? "✓ " : "• ") + i.Content));
+        tip.AddRange(events.Select(o =>
+        {
+            string tagSuffix = _eventTags.TryGetValue(o.Event.Id, out var tl) && tl.Count > 0 ? "  " + string.Join(" ", tl.Select(t => "#" + t.Name)) : "";
+            return "◷ " + (o.StartTime is { } st ? $"{st:HH:mm} " : "") + o.Event.Title + tagSuffix;
+        }));
+        tip.AddRange(items.Select(i =>
+        {
+            string tagSuffix = _itemTags.TryGetValue(i.Id, out var tl) && tl.Count > 0 ? "  " + string.Join(" ", tl.Select(t => "#" + t.Name)) : "";
+            return (i.Done ? "✓ " : "• ") + i.Content + tagSuffix;
+        }));
         if (tip.Count > 0) border.ToolTip = string.Join("\n", tip);
         border.ContextMenu = BuildCellMenu(cell.Date);
         // A single click does nothing (it used to open the editor, which fired by accident); double-click opens it.
@@ -1416,9 +1591,19 @@ public partial class MainWindow : Window
     };
 
     /// <summary>An event inside a day cell: coloured left bar, time (first day only), title, done/repeat/D-day/reminder marks.</summary>
+    private bool MatchesTopicFilter(List<Tag>? tags) =>
+        _filterTagId is null || (tags is not null && tags.Any(t => t.Id == _filterTagId));
+
+    private bool IsMaskedPrivate(List<Tag>? tags) =>
+        _hidePrivateTags && tags is not null && tags.Any(t => t.IsPrivate);
+
     private UIElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size)
     {
-        var color = occ.Event.Color is { } hex ? Brush(hex, Colors.LightSkyBlue) : DefaultEventBrush;
+        var tags = _eventTags.TryGetValue(occ.Event.Id, out var tl) ? tl : null;
+        bool masked = IsMaskedPrivate(tags);
+        var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
+        string? effectiveHex = occ.Event.Color ?? primaryTag?.Color;
+        var color = effectiveHex is not null ? Brush(effectiveHex, Colors.LightSkyBlue) : DefaultEventBrush;
         bool done = occ.Event.Done;
         string donePrefix = done ? "✓ " : "";
         string lead = day > occ.Date ? "↳ " : "";
@@ -1433,6 +1618,10 @@ public partial class MainWindow : Window
             Opacity = done ? 0.55 : 1.0,
         };
         tb.Inlines.Add(new Run(donePrefix + lead));
+        if (!masked && primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Icon && !string.IsNullOrEmpty(primaryTag.Icon))
+            tb.Inlines.Add(new Run(primaryTag.Icon + " "));
+        else if (!masked && primaryTag is not null && (_settings.TagDisplay == TagCellDisplay.ColorDot || (_settings.TagDisplay == TagCellDisplay.Icon && string.IsNullOrEmpty(primaryTag.Icon))))
+            tb.Inlines.Add(new Run("● ") { Foreground = Brush(primaryTag.Color, Colors.LightSkyBlue), FontSize = Math.Max(7.5, size - 2.5) });
         if (time is not null)
         {
             // the start time is the scan key of a day: semibold and tabular so times line up across cells
@@ -1440,7 +1629,7 @@ public partial class MainWindow : Window
             Typography.SetNumeralAlignment(tr, FontNumeralAlignment.Tabular);
             tb.Inlines.Add(tr);
         }
-        tb.Inlines.Add(new Run(occ.Event.Title));
+        tb.Inlines.Add(new Run(masked ? "🔒 비공개 일정" : occ.Event.Title));
 
         UIElement mainCol;
         if (repeating)
@@ -1460,6 +1649,8 @@ public partial class MainWindow : Window
         }
 
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Chip)
+            marks.Children.Add(CellTagChip(primaryTag, Math.Max(8.5, size - 2)));
         if (occ.Event.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
             marks.Children.Add(new TextBlock { Text = dday, Foreground = text, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
         if (_settings.ShowReminderMark && _eventsWithReminder.Contains(occ.Event.Id))
@@ -1499,12 +1690,32 @@ public partial class MainWindow : Window
     internal void NewEvent(DateOnly date) => RunEventEditor(null, date);
     private void EditEvent(EventOccurrence occ) => RunEventEditor(occ.Event.Id, occ.Date);
 
+    private static Border CellTagChip(Tag tag, double fontSize)
+    {
+        var c = UiColors.Parse(tag.Color, Colors.LightSkyBlue);
+        return new Border
+        {
+            Background = new SolidColorBrush(WithAlpha(c, 0x44)),
+            BorderBrush = new SolidColorBrush(WithAlpha(c, 0xAA)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(4, 0, 4, 0),
+            Margin = new Thickness(4, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock
+            {
+                Text = "#" + tag.Name, Foreground = Brushes.White, FontSize = fontSize,
+                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+            },
+        };
+    }
+
     private void RunEventEditor(string? eventId, DateOnly date)
     {
         if (_series is null || _editMode || !Guard()) return;
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();
-        var win = new EventEditorWindow(_series, eventId, date, _countdowns, _store, GetCellBg, SetCellBg);
+        var win = new EventEditorWindow(_series, eventId, date, _countdowns, _store, GetCellBg, SetCellBg, _tags, _settings.UnknownTag);
         win.ShowDialog();
         if (win.Changed)
         {
@@ -1580,29 +1791,50 @@ public partial class MainWindow : Window
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        var tags = _itemTags.TryGetValue(item.Id, out var tl) ? tl : null;
+        bool masked = IsMaskedPrivate(tags);
+        var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
+        var tagBrush = primaryTag is not null ? Brush(primaryTag.Color, Colors.LightSkyBlue) : null;
         var fg = item.TextColor is { } tc ? Brush(tc, Colors.White) : defaultText;
-        string marker = s.Bullet switch
-        {
-            BulletStyle.Number => $"{number}.",
-            BulletStyle.Dot => item.Done ? "✓" : "•",
-            _ => item.Done ? "✓" : "",
-        };
+        string marker = item.IsJournal
+            ? "📝"
+            : s.Bullet switch
+            {
+                BulletStyle.Number => $"{number}.",
+                BulletStyle.Dot => item.Done ? "✓" : "•",
+                _ => item.Done ? "✓" : (primaryTag is not null && s.TagDisplay == TagCellDisplay.ColorDot ? "●" : ""),
+            };
         if (marker.Length > 0)
         {
+            bool useTagDotColor = !item.Done && !masked && tagBrush is not null && (item.IsJournal || s.TagDisplay == TagCellDisplay.ColorDot);
             var m = new TextBlock
             {
-                Text = marker, Foreground = fg, FontFamily = font, FontSize = size, Margin = new Thickness(0, 0, 3, 0),
-                Cursor = System.Windows.Input.Cursors.Hand, ToolTip = item.Done ? "완료 해제" : "완료로 표시",
-                Opacity = item.Done ? 0.6 : 1.0,
+                Text = marker, Foreground = useTagDotColor ? tagBrush! : fg, FontFamily = font,
+                FontSize = item.IsJournal ? Math.Max(8.5, size - 1.5) : ((s.Bullet == BulletStyle.None && useTagDotColor) ? Math.Max(7.5, size - 2.5) : size),
+                Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center,
+                Cursor = System.Windows.Input.Cursors.Hand,
+                ToolTip = item.IsJournal ? "주제 일지 (클릭: 평점·수치 편집)" : (item.Done ? "완료 해제" : "완료로 표시"),
+                Opacity = item.Done && !item.IsJournal ? 0.6 : 1.0,
             };
             m.MouseLeftButtonDown += (_, e) => e.Handled = true;   // keep the press from reaching the cell's double-click handler
-            m.MouseLeftButtonUp += (_, e) => { e.Handled = true; if (!_editMode) ToggleDone(item); };
+            m.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                if (_editMode) return;
+                if (item.IsJournal) EditJournalMeta(item, primaryTag);
+                else ToggleDone(item);
+            };
             row.Children.Add(m);
         }
 
+        string displayContent = masked
+            ? "🔒 비공개 항목"
+            : (primaryTag is not null && s.TagDisplay == TagCellDisplay.Icon && !string.IsNullOrEmpty(primaryTag.Icon)
+                ? primaryTag.Icon + " " + item.Content
+                : item.Content);
         var t = new TextBlock
         {
-            Text = item.Content, Foreground = fg, FontFamily = font, FontSize = size,
+            Text = displayContent, Foreground = fg, FontFamily = font, FontSize = size,
             TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
             TextDecorations = item.Done ? TextDecorations.Strikethrough : null,
             Opacity = item.Done ? 0.5 : 1.0,
@@ -1629,8 +1861,17 @@ public partial class MainWindow : Window
         Grid.SetColumn(textCol, 1);
         row.Children.Add(textCol);
 
-        // small marks at the right end of the line: D-day label, reminder bell
+        // small marks at the right end of the line: journal rating/value, tag chip, D-day label, reminder bell
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        if (item.IsJournal && !masked && (item.Rating is >= 1 and <= 5 || item.MetricValue.HasValue))
+        {
+            var jParts = new List<string>();
+            if (item.Rating is >= 1 and <= 5) jParts.Add($"★{item.Rating}");
+            if (item.MetricValue is { } mv) jParts.Add($"{mv:0.#}{primaryTag?.Journal?.Unit ?? ""}");
+            marks.Children.Add(new TextBlock { Text = string.Join(" ", jParts), Foreground = fg, Opacity = 0.8, FontFamily = font, FontSize = Math.Max(8.5, size - 2), Margin = new Thickness(4, 0, 0, 0) });
+        }
+        if (primaryTag is not null && !masked && s.TagDisplay == TagCellDisplay.Chip)
+            marks.Children.Add(CellTagChip(primaryTag, Math.Max(8.5, size - 2)));
         if (item.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
             marks.Children.Add(new TextBlock { Text = dday, Foreground = fg, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
         if (s.ShowReminderMark && _itemsWithReminder.Contains(item.Id))
@@ -1647,10 +1888,38 @@ public partial class MainWindow : Window
 
     private void ToggleDone(Item item)
     {
-        if (_items is null) return;
+        if (_items is null || item.IsJournal) return;
         bool nowDone = !item.Done;
         if (_items.SetDone(item.Id, nowDone) && nowDone && _settings.CompleteSound) Sounds.PlayComplete();
         Render();
+        if (nowDone) MaybePromptCompleteJournal(item.Day, item.Content, _itemTags.GetValueOrDefault(item.Id), null);
+    }
+
+    private void EditJournalMeta(Item item, Tag? primaryTag)
+    {
+        if (_items is null || _editMode || !Guard()) return;
+        var res = JournalMetaDialog.ShowEditMeta(this, item, primaryTag?.Journal?.Unit);
+        if (res is { } meta)
+        {
+            _items.SetJournalMeta(item.Id, meta.Rating, meta.Value);
+            Render();
+        }
+        SendBack();
+    }
+
+    private void MaybePromptCompleteJournal(string day, string sourceTitle, List<Tag>? tags, string? sourceEventId)
+    {
+        if (_items is null || _tags is null || tags is null || tags.Count == 0) return;
+        var primary = tags[0];
+        if (primary.Journal?.PromptOnComplete != true) return;
+        var res = JournalMetaDialog.ShowQuickAdd(this, $"한 줄 일지 — {sourceTitle}", primary);
+        if (res is { } r)
+        {
+            var j = _items.AddJournal(day, r.Content, r.Rating, r.Value, sourceEventId);
+            _tags.SetEntityTags(EntityNames.Item, j.Id, [primary.Id]);
+            Render();
+        }
+        SendBack();
     }
 
     // ---- context menus -----------------------------------------------------
@@ -1668,7 +1937,14 @@ public partial class MainWindow : Window
     private ContextMenu BuildItemMenu(Item item, DateOnly date)
     {
         var menu = new ContextMenu();
-        menu.Items.Add(MenuEntry(item.Done ? "완료 해제" : "완료로 표시", () => ToggleDone(item)));
+        if (!item.IsJournal)
+            menu.Items.Add(MenuEntry(item.Done ? "완료 해제" : "완료로 표시", () => ToggleDone(item)));
+        menu.Items.Add(MenuEntry(item.IsJournal ? "할 일로 전환" : "일지(기록)로 전환", () => { _items?.SetKind(item.Id, item.IsJournal ? ItemKind.Todo : ItemKind.Journal); Render(); }));
+        if (item.IsJournal)
+        {
+            var pt = _itemTags.TryGetValue(item.Id, out var tl) && tl.Count > 0 ? tl[0] : null;
+            menu.Items.Add(MenuEntry("평점 · 수치 기록…", () => EditJournalMeta(item, pt)));
+        }
         menu.Items.Add(MenuEntry("편집…", () => OpenEditor(date)));
         menu.Items.Add(MenuEntry("이력 보기…", () => ShowItemHistory(item)));
         menu.Items.Add(new Separator());

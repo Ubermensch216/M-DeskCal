@@ -27,6 +27,11 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
     {
         var items = new ItemRepository(db, clock);
         var events = new EventRepository(db, clock);
+        var tagRepo = new TagRepository(db, clock);
+        var itemTags = tagRepo.GetAllEntityTags(EntityNames.Item);
+        var eventTags = tagRepo.GetAllEntityTags(EntityNames.Event);
+        IReadOnlyList<string>? TagNamesOf(Dictionary<string, List<Tag>> map, string id) =>
+            map.TryGetValue(id, out var l) && l.Count > 0 ? l.Select(t => t.Name).ToList() : null;
         var reminders = new ReminderRepository(db, clock).ListAll()
             .GroupBy(r => (r.OwnerType, r.OwnerId)).ToDictionary(g => g.Key, g => (IReadOnlyList<ExReminder>)g.Select(r => new ExReminder(r.OffsetMinutes, r.CustomTime)).ToList());
         IReadOnlyList<ExReminder> RemindersOf(ReminderOwner o, string id) => reminders.TryGetValue((o, id), out var l) ? l : [];
@@ -34,18 +39,19 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
         string? f = from?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), t = to?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
         var exItems = items.GetForSearch(f, t, includeDeleted: false)
             .OrderBy(i => i.Day, StringComparer.Ordinal).ThenBy(i => i.Sort)
-            .Select(i => new ExItem(i.Id, i.Day, i.Content, i.Done, i.BgColor, i.TextColor, i.Sort, RemindersOf(ReminderOwner.Item, i.Id))).ToList();
+            .Select(i => new ExItem(i.Id, i.Day, i.Content, i.Done, i.BgColor, i.TextColor, i.Sort, RemindersOf(ReminderOwner.Item, i.Id), TagNamesOf(itemTags, i.Id))).ToList();
 
         var skips = events.GetExceptions();
         var exEvents = events.GetAllActive().Where(e => InRange(e, from, to))
             .Select(e => new ExEvent(e.Id, e.Title, e.Body, e.Start, e.End, e.AllDay, e.RRule, e.ExtRule, e.Color,
                 skips.TryGetValue(e.Id, out var s) ? s.OrderBy(d => d).Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList() : [],
-                RemindersOf(ReminderOwner.Event, e.Id))).ToList();
+                RemindersOf(ReminderOwner.Event, e.Id), TagNamesOf(eventTags, e.Id))).ToList();
 
         bool full = from is null && to is null;
         var countdowns = full ? new CountdownRepository(db, clock).List() : [];
         var notes = full ? new NoteRepository(db, clock).List().Select(n => new ExNote(n.Id, n.Title, n.Content, n.Color)).ToList() : [];
-        return new ExchangeBundle(exItems, exEvents, countdowns, notes);
+        var exTags = full ? tagRepo.List(includeArchived: true).Select(x => new ExTag(x.Id, x.Name, x.Color, x.Icon, x.Archived, x.IsPrivate)).ToList() : null;
+        return new ExchangeBundle(exItems, exEvents, countdowns, notes, exTags is { Count: > 0 } ? exTags : null);
     }
 
     /// <summary>One event (deleted or not) as an exchange record, with its reminders and skipped days; null if there is no such event.</summary>
@@ -55,8 +61,9 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
         if (events.Get(id) is not { } e) return null;
         var skips = events.GetExceptions(e.Id);
         var rems = new ReminderRepository(db, clock).GetByOwner(ReminderOwner.Event, e.Id).Select(r => new ExReminder(r.OffsetMinutes, r.CustomTime)).ToList();
+        var tags = new TagRepository(db, clock).GetEntityTags(EntityNames.Event, e.Id).Select(t => t.Name).ToList();
         return new ExEvent(e.Id, e.Title, e.Body, e.Start, e.End, e.AllDay, e.RRule, e.ExtRule, e.Color,
-            skips.OrderBy(d => d).Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList(), rems);
+            skips.OrderBy(d => d).Select(d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).ToList(), rems, tags.Count > 0 ? tags : null);
     }
 
     private bool InRange(EventEntry e, DateOnly? from, DateOnly? to)
@@ -91,6 +98,34 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
         using var c = db.Open();
         using var tx = c.BeginTransaction();
 
+        var tagByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        using (var selT = Cmd(c, tx, "SELECT id, norm_name FROM tags WHERE deleted=0"))
+        using (var r = selT.ExecuteReader())
+            while (r.Read()) tagByKey[r.GetString(1)] = r.GetString(0);
+
+        int tagSort = 0;
+        using (var sc = Cmd(c, tx, "SELECT COALESCE(MAX(sort), -1) + 1 FROM tags WHERE deleted=0"))
+            tagSort = Convert.ToInt32(sc.ExecuteScalar());
+
+        string EnsureTag(string name, string? id = null, string? color = null, string? icon = null, bool archived = false, bool isPrivate = false)
+        {
+            string norm = TagSyntax.NormalizeName(name) ?? name.Trim();
+            string key = TagSyntax.CanonicalKey(norm);
+            if (tagByKey.TryGetValue(key, out var existingId)) return existingId;
+            string tid = string.IsNullOrWhiteSpace(id) ? Guid.NewGuid().ToString("N") : id;
+            string col = TagRepository.CleanHex(color) ?? TagPresets.ColorForIndex(tagSort);
+            using var ins = Cmd(c, tx,
+                "INSERT OR IGNORE INTO tags(id, name, norm_name, color, icon, sort, archived, private, updated_at, deleted) " +
+                "VALUES($id,$n,$nn,$col,$ic,$s,$ar,$pr,$u,0)",
+                ("$id", tid), ("$n", norm), ("$nn", key), ("$col", col), ("$ic", icon), ("$s", tagSort++),
+                ("$ar", archived ? 1 : 0), ("$pr", isPrivate ? 1 : 0), ("$u", now));
+            ins.ExecuteNonQuery();
+            tagByKey[key] = tid;
+            return tid;
+        }
+
+        foreach (var t in bundle.Tags ?? []) EnsureTag(t.Name, t.Id, t.Color, t.Icon, t.Archived, t.IsPrivate);
+
         foreach (var i in bundle.Items)
         {
             long sort;
@@ -101,6 +136,8 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
             if (cmd.ExecuteNonQuery() == 0) { isk++; continue; }
             ia++;
             AddReminders(c, tx, ReminderOwner.Item, i.Id, i.Reminders, now);
+            if (i.Tags is { Count: > 0 })
+                TagRepository.ReplaceEntityTagsInTx(c, tx, EntityNames.Item, i.Id, i.Tags.Select(tn => EnsureTag(tn)).ToList());
         }
 
         foreach (var e in bundle.Events)
@@ -118,6 +155,8 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
                 x.ExecuteNonQuery();
             }
             AddReminders(c, tx, ReminderOwner.Event, e.Id, e.Reminders, now);
+            if (e.Tags is { Count: > 0 })
+                TagRepository.ReplaceEntityTagsInTx(c, tx, EntityNames.Event, e.Id, e.Tags.Select(tn => EnsureTag(tn)).ToList());
         }
 
         foreach (var cd in bundle.Countdowns)

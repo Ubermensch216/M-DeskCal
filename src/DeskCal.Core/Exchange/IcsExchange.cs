@@ -41,6 +41,7 @@ public static partial class IcsExchange
             lines.Add("SUMMARY:" + Esc(e.Title));
             if (e.Body.Length > 0) lines.Add("DESCRIPTION:" + Esc(e.Body));
             if (e.Color is not null) lines.Add("X-DESKCAL-COLOR:" + e.Color);
+            if (e.Tags is { Count: > 0 }) lines.Add("CATEGORIES:" + string.Join(",", e.Tags.Select(Esc)));
 
             var rule = RecurrenceRule.TryParse(e.RRule, e.ExtRule, out var r) ? r : RecurrenceRule.None;
             if (rule.IsRepeating)
@@ -78,6 +79,7 @@ public static partial class IcsExchange
             if (i.Done) lines.Add("PERCENT-COMPLETE:100");
             if (i.TextColor is not null) lines.Add("X-DESKCAL-COLOR:" + i.TextColor);
             if (i.BgColor is not null) lines.Add("X-DESKCAL-BGCOLOR:" + i.BgColor);
+            if (i.Tags is { Count: > 0 }) lines.Add("CATEGORIES:" + string.Join(",", i.Tags.Select(Esc)));
             foreach (var rem in i.Reminders) AddAlarm(lines, rem, allDay: true, day);
             lines.Add("END:VTODO");
         }
@@ -384,8 +386,9 @@ public static partial class IcsExchange
         string key = c.Get("RECURRENCE-ID") is { } rid ? uid + "|" + rid.Value : uid;
         if (c.Get("RECURRENCE-ID") is not null) ctx.Warnings.Add($"일정 {label}: 반복 일정의 개별 수정본은 별도의 단일 일정으로 가져옴");
 
+        var cats = ReadCategories(c);
         return new ExEvent(Id(key.Length > 0 ? key : null, EventTime.Format(d0, t0) + "|" + title), title, body, EventTime.Format(d0, t0), end, allDay,
-            rrule, ext, ExchangeIds.CleanColor(c.Get("X-DESKCAL-COLOR")?.Value), exceptions, Alarms(c, allDay, label, ctx));
+            rrule, ext, ExchangeIds.CleanColor(c.Get("X-DESKCAL-COLOR")?.Value), exceptions, Alarms(c, allDay, label, ctx), cats.Count > 0 ? cats : null);
     }
 
     private static ExItem? ReadTodo(Comp c, Context ctx)
@@ -400,9 +403,22 @@ public static partial class IcsExchange
         bool done = string.Equals(c.Get("STATUS")?.Value.Trim(), "COMPLETED", StringComparison.OrdinalIgnoreCase)
                     || (int.TryParse(c.Get("PERCENT-COMPLETE")?.Value, out int pc) && pc >= 100);
         string uid = c.Get("UID")?.Value ?? "";
+        var cats = ReadCategories(c);
         return new ExItem(Id(uid.Length > 0 ? uid : null, CountdownCalc.Format(w.Date) + "|" + title), CountdownCalc.Format(w.Date), title, done,
             ExchangeIds.CleanColor(c.Get("X-DESKCAL-BGCOLOR")?.Value), ExchangeIds.CleanColor(c.Get("X-DESKCAL-COLOR")?.Value), 0,
-            Alarms(c, allDay: true, label, ctx));
+            Alarms(c, allDay: true, label, ctx), cats.Count > 0 ? cats : null);
+    }
+
+    private static List<string> ReadCategories(Comp c)
+    {
+        var list = new List<string>();
+        foreach (var p in c.Props.Where(p => p.Name == "CATEGORIES"))
+        {
+            foreach (var raw in p.Value.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                if (TagSyntax.NormalizeName(Unescape(raw)) is { } n && !list.Contains(n, StringComparer.OrdinalIgnoreCase))
+                    list.Add(n);
+        }
+        return list;
     }
 
     private static List<ExReminder> Alarms(Comp c, bool allDay, string label, Context ctx)

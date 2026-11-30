@@ -50,8 +50,17 @@
                     <ColumnDefinition Width="*"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock x:Name="MonthTitle" Grid.Column="0" FontWeight="SemiBold" VerticalAlignment="Center"
-                           TextTrimming="CharacterEllipsis"/>
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <TextBlock x:Name="MonthTitle" FontWeight="SemiBold" VerticalAlignment="Center"
+                               TextTrimming="CharacterEllipsis"/>
+                    <Border x:Name="TopicFilterBadge" Visibility="Collapsed" CornerRadius="10"
+                            Padding="8,2" Margin="8,0,0,0" VerticalAlignment="Center"
+                            Background="#442F8CFF" BorderBrush="#996EA8FF" BorderThickness="1"
+                            Cursor="Hand" MouseLeftButtonDown="TopicFilterBadge_Click"
+                            ToolTip="클릭하여 주제 필터 해제">
+                        <TextBlock x:Name="TopicFilterText" Foreground="White" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    </Border>
+                </StackPanel>
                 <Border x:Name="ChatPromptBar" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
                         MinWidth="96" MaxWidth="430" Margin="10,0,10,0" Padding="10,4"
                         CornerRadius="14" Background="#24FFFFFF" BorderBrush="#44FFFFFF" BorderThickness="1"
@@ -194,6 +203,12 @@
                         <StackPanel x:Name="EditorToolbar" DockPanel.Dock="Bottom" Orientation="Horizontal" Margin="0,6,0,0">
                             <Border x:Name="BtnDone" Style="{StaticResource OptBtn}" ToolTip="작업 완료 표시" MouseLeftButtonUp="OptDone_Click">
                                 <TextBlock x:Name="GlyphDone" Text="&#xE930;" Style="{StaticResource OptGlyph}"/>
+                            </Border>
+                            <Border x:Name="BtnTag" Style="{StaticResource OptBtn}" ToolTip="주제 (#태그)" MouseLeftButtonUp="OptTag_Click">
+                                <TextBlock x:Name="GlyphTag" Text="#" FontFamily="Segoe UI" FontWeight="Bold" FontSize="15" Foreground="#FFB8C4D6" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="BtnJournal" Style="{StaticResource OptBtn}" ToolTip="일지(기록)로 전환 — 완료율·미완료 정리에서 제외" MouseLeftButtonUp="OptJournal_Click">
+                                <TextBlock x:Name="GlyphJournal" Text="&#xE70F;" Style="{StaticResource OptGlyph}"/>
                             </Border>
                             <Border x:Name="BtnColor" Style="{StaticResource OptBtn}" ToolTip="텍스트 색상 / 셀 색상" MouseLeftButtonUp="OptColor_Click">
                                 <TextBlock x:Name="GlyphColor" Text="&#xE790;" Style="{StaticResource OptGlyph}"/>

@@ -10,11 +10,13 @@ namespace DeskCal.Ai;
 
 public sealed record BriefingEvent(string Time, string Title);
 public sealed record BriefingCountdown(string Label, string Title, int Days);
+public sealed record OnThisDayEntry(int Year, string Day, string Content, bool IsJournal);
 
 /// <summary>Everything the morning card says about one day. All of it is read from the calendar; nothing here is written by a model.</summary>
 public sealed record Briefing(
     DateOnly Day, string Header, IReadOnlyList<BriefingEvent> Events, IReadOnlyList<(string Content, bool Done)> Items,
-    IReadOnlyList<string> Unfinished, IReadOnlyList<BriefingCountdown> Countdowns, FreeSlot? BestFree, IReadOnlyList<string> Clashes, bool IsToday)
+    IReadOnlyList<string> Unfinished, IReadOnlyList<BriefingCountdown> Countdowns, FreeSlot? BestFree, IReadOnlyList<string> Clashes, bool IsToday,
+    IReadOnlyList<string>? Journals = null, IReadOnlyList<OnThisDayEntry>? OnThisDay = null)
 {
     private const int Show = 5;
     internal const int ShownCount = Show;
@@ -65,8 +67,15 @@ public sealed class BriefingBuilder(
             o.StartTime is { } t ? $"{t:HH\\:mm}" + (o.EndTime is { } e && !o.IsMultiDay ? $"~{e:HH\\:mm}" : "") : "종일", o.Event.Title)).ToList();
 
         string key = day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-        var todo = items.GetByDay(key).Select(i => (i.Content, i.Done)).ToList();
-        var unfinished = items.GetByDay(day.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)).Where(i => !i.Done).Select(i => i.Content).ToList();
+        var dayItems = items.GetByDay(key);
+        var todo = dayItems.Where(i => !i.IsJournal).Select(i => (i.Content, i.Done)).ToList();
+        var journals = dayItems.Where(i => i.IsJournal).Select(i => i.Content).ToList();
+        var unfinished = items.GetByDay(day.AddDays(-1).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+            .Where(i => !i.IsJournal && !i.Done).Select(i => i.Content).ToList();
+        var onThisDay = items.GetOnThisDay(day)
+            .Take(5)
+            .Select(i => new OnThisDayEntry(int.Parse(i.Day[..4], CultureInfo.InvariantCulture), i.Day, i.Content, i.IsJournal))
+            .ToList();
         var close = CountdownCalc.Ordered(countdowns.List(), day).Where(x => !x.Status.Elapsed && x.Status.Days is >= 0 and <= 14).Take(3)
             .Select(x => new BriefingCountdown(x.Status.Label, x.Countdown.Title, x.Status.Days)).ToList();
 
@@ -79,7 +88,8 @@ public sealed class BriefingBuilder(
             best = FreeTimeFinder.Find(day, day, FreeWindowStart, FreeWindowEnd, MinFreeMinutes, busy).OrderByDescending(s => s.Minutes).FirstOrDefault();
         }
 
-        return new Briefing(day, header, evs, todo, unfinished, close, best, Clashes(occurrences, day), day == today);
+        return new Briefing(day, header, evs, todo, unfinished, close, best, Clashes(occurrences, day), day == today,
+            journals.Count > 0 ? journals : null, onThisDay.Count > 0 ? onThisDay : null);
     }
 
     /// <summary>Pairs of timed events that overlap on the day.</summary>

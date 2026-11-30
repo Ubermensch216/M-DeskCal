@@ -90,6 +90,9 @@ public static class KoreanEventParser
         if (string.IsNullOrWhiteSpace(input)) return ParseResult.Failed("내용을 입력하세요.");
         if (input.Length > MaxChars) return ParseResult.Failed($"문장이 너무 깁니다 (최대 {MaxChars}자).");
         string s = Clean(input);
+        var parsedTags = TagSyntax.Parse(s);
+        var inlineTags = parsedTags.TagNames;
+        if (inlineTags.Count > 0) s = parsedTags.CleanText;
         var notes = new List<string>();
         string? problem = null;
         void Problem(string text) => problem ??= text;
@@ -191,7 +194,7 @@ public static class KoreanEventParser
             notes.Add($"'{tp.Value.Trim()}' 처럼 시각이 정해지지 않은 표현은 제목에서 뺐습니다.");
         }
         if (title.Length > MaxTitle) { title = title[..MaxTitle].TrimEnd(); notes.Add("제목이 길어 잘랐습니다."); }
-        var ev = new ParsedEvent(title, date, start, endDate, end, rule, reminders, notes);
+        var ev = new ParsedEvent(title, date, start, endDate, end, rule, reminders, notes, inlineTags.Count > 0 ? inlineTags : null);
 
         if (problem is null && LeftoverDate.Match(title) is { Success: true } left)
             problem = $"'{left.Value.Trim()}' 은(는) 날짜 표현 같은데 해석하지 못했습니다. 날짜를 다시 써 주세요 (예: 12월 4일).";

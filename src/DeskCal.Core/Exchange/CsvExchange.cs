@@ -14,7 +14,7 @@ namespace DeskCal.Core.Exchange;
 public static class CsvExchange
 {
     public static readonly string[] Header =
-        ["type", "date", "start_time", "end_date", "end_time", "all_day", "title", "body", "done", "color", "bg_color", "rrule", "ext_rule", "exceptions", "reminders", "id"];
+        ["type", "date", "start_time", "end_date", "end_time", "all_day", "title", "body", "done", "color", "bg_color", "rrule", "ext_rule", "exceptions", "reminders", "id", "tags"];
 
     private static readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -22,7 +22,7 @@ public static class CsvExchange
         ["종료일"] = "end_date", ["종료시간"] = "end_time", ["종료 시간"] = "end_time", ["종일"] = "all_day",
         ["제목"] = "title", ["내용"] = "title", ["메모"] = "body", ["완료"] = "done", ["색"] = "color", ["글자색"] = "color", ["배경색"] = "bg_color",
         ["반복"] = "rrule", ["알림"] = "reminders", ["start"] = "start_time", ["end"] = "end_time", ["summary"] = "title",
-        ["description"] = "body", ["notes"] = "body", ["day"] = "date",
+        ["description"] = "body", ["notes"] = "body", ["day"] = "date", ["태그"] = "tags", ["주제"] = "tags", ["categories"] = "tags",
     };
 
     // ---- writing ----------------------------------------------------------------
@@ -34,7 +34,7 @@ public static class CsvExchange
 
         foreach (var i in bundle.Items)
             Row(sb, ["todo", i.Day, "", "", "", "", i.Content, "", i.Done ? "1" : "0", i.TextColor ?? "", i.BgColor ?? "", "", "", "",
-                Reminders(i.Reminders), i.Id]);
+                Reminders(i.Reminders), i.Id, i.Tags is { Count: > 0 } ? string.Join(";", i.Tags) : ""]);
 
         foreach (var e in bundle.Events)
         {
@@ -43,7 +43,7 @@ public static class CsvExchange
             if (EventTime.TryParse(e.End, out var d1, out var t1)) { endDate = CountdownCalc.Format(d1); endTime = t1 is { } t ? t.ToString("HH:mm", CultureInfo.InvariantCulture) : ""; }
             Row(sb, ["event", CountdownCalc.Format(d0), t0 is { } s ? s.ToString("HH:mm", CultureInfo.InvariantCulture) : "", endDate, endTime,
                 t0 is null ? "1" : "0", e.Title, e.Body, "", e.Color ?? "", "", e.RRule ?? "", e.ExtRule ?? "", string.Join(";", e.Exceptions),
-                Reminders(e.Reminders), e.Id]);
+                Reminders(e.Reminders), e.Id, e.Tags is { Count: > 0 } ? string.Join(";", e.Tags) : ""]);
         }
         return sb.ToString();
     }
@@ -111,11 +111,13 @@ public static class CsvExchange
 
             string id = Get(r, "id");
             var reminders = ParseReminders(Get(r, "reminders"), line, warnings);
+            var rowTags = Get(r, "tags").Split([';', ',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(TagSyntax.NormalizeName).Where(n => n is not null).Cast<string>().ToList();
 
             if (isEvent == false)
             {
                 items.Add(new ExItem(id, CountdownCalc.Format(date), title, ParseBool(Get(r, "done")), NullIfBlank(Get(r, "bg_color")),
-                    NullIfBlank(Get(r, "color")), items.Count, reminders));
+                    NullIfBlank(Get(r, "color")), items.Count, reminders, rowTags.Count > 0 ? rowTags : null));
                 continue;
             }
 
@@ -142,7 +144,8 @@ public static class CsvExchange
 
             events.Add(new ExEvent(id, title, Text(r, "body"), EventTime.Format(date, t0), end, allDay,
                 NullIfBlank(Get(r, "rrule")), NullIfBlank(Get(r, "ext_rule")), NullIfBlank(Get(r, "color")),
-                Get(r, "exceptions").Split([';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), reminders));
+                Get(r, "exceptions").Split([';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(), reminders,
+                rowTags.Count > 0 ? rowTags : null));
         }
 
         return ExchangeCleaner.Clean(new ExchangeBundle(items, events, [], []), warnings);

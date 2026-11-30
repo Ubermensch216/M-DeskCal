@@ -7,7 +7,7 @@ namespace DeskCal.Ai.Intent;
 
 /// <summary>A question about the calendar ("이번 주 일정 보여줘"): which days, and whether events, to-dos or both.</summary>
 /// <param name="FreeTime">The question is "when am I free?": answered with free stretches instead of the things on the calendar.</param>
-public sealed record QueryRequest(DateOnly From, DateOnly To, string Label, bool Events, bool Items, bool FreeTime = false);
+public sealed record QueryRequest(DateOnly From, DateOnly To, string Label, bool Events, bool Items, bool FreeTime = false, IReadOnlyList<string>? TagNames = null);
 
 /// <summary>One line of an answer.</summary>
 public sealed record QueryRow(DateOnly Date, string Time, string Title, bool IsItem, bool Done);
@@ -39,16 +39,22 @@ public static class KoreanQueryParser
     {
         if (string.IsNullOrWhiteSpace(text) || text.Length > KoreanEventParser.MaxChars) return null;
         if (CreateVerb.IsMatch(text)) return null;
-        bool free = FreeAsk.IsMatch(text);
-        bool strong = StrongAsk.IsMatch(text) || free;
-        bool weak = WeakAsk.IsMatch(text) && Thing.IsMatch(text) && !ClockTime.IsMatch(text);
+        var tagParse = TagSyntax.Parse(text);
+        string clean = tagParse.TagNames.Count > 0 ? tagParse.CleanText : text;
+        bool free = FreeAsk.IsMatch(clean);
+        bool strong = StrongAsk.IsMatch(clean) || free;
+        bool weak = WeakAsk.IsMatch(clean) && Thing.IsMatch(clean) && !ClockTime.IsMatch(clean);
         if (!strong && !weak) return null;
 
         // "일정" in everyday speech covers the to-dos in the day cells as well, so both are listed unless only "할 일" was asked for
-        bool itemsOnly = ItemsOnly.IsMatch(text) && !EventsOnly.IsMatch(text);
+        bool itemsOnly = ItemsOnly.IsMatch(clean) && !EventsOnly.IsMatch(clean);
         bool items = true, events = !itemsOnly;
-        var range = Range(text, today, weekStart);
-        return range is null ? null : new QueryRequest(range.Value.From, range.Value.To, range.Value.Label, events, items, free);
+        var range = Range(clean, today, weekStart);
+        if (range is null) return null;
+        string lbl = tagParse.TagNames.Count > 0
+            ? range.Value.Label + " · " + string.Join(" ", tagParse.TagNames.Select(t => "#" + t))
+            : range.Value.Label;
+        return new QueryRequest(range.Value.From, range.Value.To, lbl, events, items, free, tagParse.TagNames.Count > 0 ? tagParse.TagNames : null);
     }
 
     private static (DateOnly From, DateOnly To, string Label)? Range(string text, DateOnly today, DayOfWeek weekStart)
@@ -95,22 +101,38 @@ public static class KoreanQueryParser
 
 /// <summary>Reads the answer to a <see cref="QueryRequest"/> from the calendar.</summary>
 public sealed class QueryService(
-    EventRepository events, ItemRepository items, Func<DateOnly, bool>? isDayOff = null, TimetableRepository? timetable = null, SettingsStore? settings = null)
+    EventRepository events, ItemRepository items, Func<DateOnly, bool>? isDayOff = null, TimetableRepository? timetable = null, SettingsStore? settings = null, TagRepository? tags = null)
 {
     public const int MaxRows = 200, MaxFreeDays = 31, FreeFrom = 9 * 60, FreeTo = 18 * 60, FreeMinutes = 60;
 
     public IReadOnlyList<QueryRow> Run(QueryRequest q)
     {
         if (q.FreeTime) return FreeTime(q);
+        var wantedTags = q.TagNames is { Count: > 0 } && tags is not null
+            ? q.TagNames.Select(TagSyntax.CanonicalKey).ToHashSet(StringComparer.Ordinal)
+            : null;
+        var eventTagMap = wantedTags is not null ? tags!.GetAllEntityTags(EntityNames.Event) : null;
+        var itemTagMap = wantedTags is not null ? tags!.GetAllEntityTags(EntityNames.Item) : null;
+        bool MatchesTags(string id, Dictionary<string, List<Tag>>? map)
+        {
+            if (wantedTags is null) return true;
+            if (map is null || !map.TryGetValue(id, out var list) || list.Count == 0) return false;
+            return wantedTags.All(w => list.Any(t => TagSyntax.CanonicalKey(t.Name) == w));
+        }
+
         var rows = new List<QueryRow>();
         if (q.Events)
             foreach (var o in EventOccurrences.Expand(events.GetAllActive(), events.GetExceptions(), q.From, q.To, isDayOff))
+            {
+                if (!MatchesTags(o.Event.Id, eventTagMap)) continue;
                 rows.Add(new QueryRow(o.Date < q.From ? q.From : o.Date,
                     o.StartTime is { } t ? t.ToString("HH:mm", CultureInfo.InvariantCulture) + (o.EndTime is { } e ? "~" + e.ToString("HH:mm", CultureInfo.InvariantCulture) : "") : "종일",
                     o.Event.Title, false, false));
+            }
         if (q.Items)
             foreach (var i in items.GetRange(q.From.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), q.To.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)))
-                if (CountdownCalc.TryParseDate(i.Day, out var d)) rows.Add(new QueryRow(d, "할 일", i.Content, true, i.Done));
+                if (MatchesTags(i.Id, itemTagMap) && CountdownCalc.TryParseDate(i.Day, out var d))
+                    rows.Add(new QueryRow(d, "할 일", i.Content, true, i.Done));
         return Order(rows);
     }
 

@@ -69,6 +69,19 @@ public sealed partial class McpServer
         yield return Tool("list_overdue_items",
             $"끝내지 못한 채 지난 날에 남은 할 일(최근 {RolloverPlanner.LookbackDays}일, 오래된 순)을 돌려줍니다: 며칠 지났는지, 이미 몇 번 옮겼는지(times_moved), 오늘로 옮길 날(suggested_day: 오늘 또는 다음 업무일). 반복 항목과 D-day 에 묶인 항목은 빠집니다. 옮기려면 move_item 요청을 만드세요.",
             Schema(new JsonObject()));
+        yield return Tool("list_tags",
+            "등록된 주제(#태그) 목록과 각 주제의 색상·아이콘·사용 건수(일정·할 일)를 돌려줍니다.",
+            Schema(new JsonObject { ["include_archived"] = Bool("보관된 주제 포함 여부 (기본 false)") }));
+        yield return Tool("get_period_report",
+            "월간·분기·반기·연간 또는 지정 기간의 일정·할 일 분석 요약(건수, 시간, 주제별 비중, 완료율, 여유율, 미룸 횟수)을 계산해 돌려줍니다.",
+            Schema(new JsonObject
+            {
+                ["kind"] = Str("month, quarter, half_year, year, custom 중 하나 (기본 month)"),
+                ["date"] = Str(day + " (기준 날짜, 기본 오늘)"),
+                ["from"] = Str(day + " (kind=custom 일 때 시작일)"),
+                ["to"] = Str(day + " (kind=custom 일 때 종료일)"),
+                ["tag"] = Str("특정 주제 이름 또는 id로 필터 (선택)"),
+            }));
         yield return Tool("create_countdown", "디데이를 추가하는 요청을 만듭니다." + queued,
             Schema(new JsonObject
             {
@@ -132,8 +145,108 @@ public sealed partial class McpServer
         "get_day_summary" => GetDaySummary(a),
         "get_activity_summary" => GetActivitySummary(a),
         "list_overdue_items" => ListOverdueItems(),
+        "list_tags" => ListTags(a),
+        "get_period_report" => GetPeriodReport(a),
         _ => null,
     };
+
+    private static string? Opt(JsonObject a, string name) =>
+        a[name] is JsonValue v && v.TryGetValue<string>(out var s) && !string.IsNullOrWhiteSpace(s) ? s.Trim() : null;
+
+    private string ListTags(JsonObject a)
+    {
+        bool inc = OptBool(a, "include_archived", false);
+        var all = _tags.List(includeArchived: inc);
+        var usage = _tags.GetUsageCounts();
+        var rows = all.Select(t =>
+        {
+            var (ev, it) = usage.TryGetValue(t.Id, out var c) ? c : (0, 0);
+            return new JsonObject
+            {
+                ["id"] = t.Id, ["name"] = t.Name, ["color"] = t.Color, ["icon"] = t.Icon,
+                ["archived"] = t.Archived, ["private"] = t.IsPrivate, ["events"] = ev, ["items"] = it,
+            };
+        });
+        return Listing("tags", rows, all.Count, 200);
+    }
+
+    private string GetPeriodReport(JsonObject a)
+    {
+        var today = Today;
+        string kindStr = (Opt(a, "kind") ?? "month").Trim().ToLowerInvariant();
+        PeriodKind kind = kindStr switch
+        {
+            "month" => PeriodKind.Month,
+            "quarter" => PeriodKind.Quarter,
+            "half_year" or "halfyear" => PeriodKind.HalfYear,
+            "year" => PeriodKind.Year,
+            "custom" => PeriodKind.Custom,
+            _ => throw new McpArgumentException("kind 는 month, quarter, half_year, year, custom 중 하나여야 합니다."),
+        };
+        PeriodRange range;
+        if (kind == PeriodKind.Custom)
+        {
+            var from = ReadDate(a, "from");
+            var to = ReadDate(a, "to");
+            if (to.DayNumber - from.DayNumber > 366) throw new McpArgumentException("custom 기간은 최대 366일입니다.");
+            range = PeriodRange.Custom(from, to, today);
+        }
+        else
+        {
+            var anchor = Opt(a, "date") is { } ds ? (CountdownCalc.TryParseDate(ds, out var parsed) ? parsed : throw new McpArgumentException("date 는 yyyy-MM-dd 형식이어야 합니다.")) : today;
+            range = PeriodRange.Of(kind, anchor, today);
+        }
+
+        string? filterTagId = null;
+        if (Opt(a, "tag") is { } rawTag)
+        {
+            var found = _tags.Get(rawTag) ?? _tags.FindByName(rawTag);
+            if (found is null || found.Deleted) throw new McpArgumentException($"주제를 찾을 수 없습니다: {rawTag}");
+            filterTagId = found.Id;
+        }
+
+        bool IsOff(DateOnly d) => _isDayOff?.Invoke(d) ?? _days.Holidays.IsDayOff(d);
+        var occs = EventOccurrences.Expand(_events.GetAllActive(), _events.GetExceptions(), range.From, range.EffectiveTo, IsOff);
+        var items = _items.GetRange(D(range.From), D(range.EffectiveTo));
+        long fromMs = new DateTimeOffset(range.From.ToDateTime(TimeOnly.MinValue, DateTimeKind.Local)).ToUnixTimeMilliseconds();
+        long toMs = new DateTimeOffset(range.EffectiveTo.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Local)).ToUnixTimeMilliseconds();
+        var acts = _activity.List(fromMs, toMs, null, 20_000).Select(x => new PeriodActivity(x.ItemId, x.Kind, x.At, x.Day, x.ToDay)).ToList();
+        var since = _activity.Since() is { } ms ? DateOnly.FromDateTime(DateTimeOffset.FromUnixTimeMilliseconds(ms).ToLocalTime().DateTime) : (DateOnly?)null;
+        var ttBusy = FreeTimeFinder.BusyFromTimetable(_timetable.LoadConfig(_settings), _timetable.GetCells(), range.From, range.EffectiveTo);
+
+        var stats = PeriodStatsCalculator.Compute(range.Kind, range.From, range.EffectiveTo, occs, items,
+            _tags.List(includeArchived: true), _tags.GetAllEntityTags(EntityNames.Event), _tags.GetAllEntityTags(EntityNames.Item),
+            acts, since, ttBusy, _countdowns.List(), IsOff, d => _days.Get(d).HolidayName, filterTagId);
+
+        var topicArr = new JsonArray();
+        foreach (var t in stats.Topics)
+            topicArr.Add(new JsonObject
+            {
+                ["name"] = t.Name, ["events"] = t.EventCount, ["minutes"] = t.TimedMinutes,
+                ["share_pct"] = Math.Round(t.ShareOfMinutes * 100, 1), ["todo_done"] = t.TodoDone, ["todo_total"] = t.TodoTotal,
+            });
+
+        var o = new JsonObject
+        {
+            ["label"] = range.Label,
+            ["from"] = D(range.From),
+            ["to"] = D(range.EffectiveTo),
+            ["in_progress"] = range.IsInProgress,
+            ["event_count"] = stats.EventCount,
+            ["timed_minutes"] = stats.TimedEventMinutes,
+            ["union_busy_minutes"] = stats.UnionBusyMinutes,
+            ["all_day_span_days"] = stats.AllDaySpanDays,
+            ["todo_total"] = stats.TodoTotal,
+            ["todo_done"] = stats.TodoDone,
+            ["put_off_count"] = stats.PutOffCount,
+            ["free_ratio_pct"] = Math.Round(stats.Rhythm.FreeRatio * 100, 1),
+            ["avg_longest_free_minutes"] = stats.Rhythm.AvgLongestFreeMinutes,
+            ["clash_count"] = stats.Rhythm.ClashCount,
+            ["used_color_fallback"] = stats.UsedColorFallback,
+            ["topics"] = topicArr,
+        };
+        return o.ToJsonString(Json);
+    }
 
     private string ListOverdueItems()
     {

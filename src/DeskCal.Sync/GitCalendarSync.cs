@@ -276,6 +276,7 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
         | `countdowns/` | 디데이 |
         | `notes/` | 메모 |
         | `series/` | 할 일의 반복 규칙 |
+        | `tags/` | 주제(태그) 설정 |
         | `timetable.json` | 시간표 |
         | `holidays.json` | 휴일 데이터 수정 파일 |
 

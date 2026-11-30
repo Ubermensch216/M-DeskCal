@@ -74,6 +74,10 @@ public partial class EventEditorWindow : Window
     private readonly SettingsStore? _store;
     private readonly Func<DateOnly, string?>? _getCellBg;
     private readonly Action<DateOnly, string?>? _setCellBg;
+    private readonly TagRepository? _tags;
+    private readonly UnknownTagPolicy _unknownTagPolicy;
+    private readonly List<string> _tagIds = [];
+    private HashAutocomplete? _tagAutocomplete;
     private readonly string? _eventId;
     private readonly DateOnly _occurrence;          // the occurrence being edited, or the date of a new event
     private readonly DateOnly _seriesStart;
@@ -106,12 +110,16 @@ public partial class EventEditorWindow : Window
 
     public EventEditorWindow(EventSeriesService svc, string? eventId, DateOnly occurrence,
                              CountdownRepository? countdowns = null, SettingsStore? store = null,
-                             Func<DateOnly, string?>? getCellBg = null, Action<DateOnly, string?>? setCellBg = null)
+                             Func<DateOnly, string?>? getCellBg = null, Action<DateOnly, string?>? setCellBg = null,
+                             TagRepository? tags = null, UnknownTagPolicy unknownTagPolicy = UnknownTagPolicy.Ask)
     {
         InitializeComponent();
         _svc = svc; _eventId = eventId; _occurrence = occurrence;
         _countdowns = countdowns; _store = store;
         _getCellBg = getCellBg; _setCellBg = setCellBg;
+        _tags = tags; _unknownTagPolicy = unknownTagPolicy;
+        if (_tags is not null) _tagAutocomplete = HashAutocomplete.AttachToTextBox(TitleBox, () => _tags.List(includeArchived: false));
+        OptTagBtn.Visibility = _tags is not null ? Visibility.Visible : Visibility.Collapsed;
 
         foreach (var (label, _, _) in Repeats) RepeatBox.Items.Add(label);
         foreach (var label in new[] { "계속", "횟수", "종료일" }) EndKindBox.Items.Add(label);
@@ -152,6 +160,7 @@ public partial class EventEditorWindow : Window
             _wasRepeating = draft.Rule.IsRepeating;
             _color = draft.Color;
             _done = draft.Done;
+            if (draft.TagIds is { Count: > 0 }) _tagIds.AddRange(draft.TagIds);
             int shift = occurrence.DayNumber - draft.StartDate.DayNumber;      // show the occurrence, not the series' first day
             var shownStart = draft.StartDate.AddDays(shift);
 
@@ -471,7 +480,8 @@ public partial class EventEditorWindow : Window
 
     private void UpdateColorVisuals()
     {
-        var accent = UiColors.TryParse(_color) ?? ModernUi.AccentColor;
+        Tag? primaryTag = _tags is not null && _tagIds.Count > 0 ? _tags.Get(_tagIds[0]) : null;
+        var accent = UiColors.TryParse(_color) ?? (primaryTag is not null ? UiColors.TryParse(primaryTag.Color) : null) ?? ModernUi.AccentColor;
         var accentBrush = UiColors.Frozen(accent);
         var softBg = UiColors.Frozen(Color.FromArgb(0x20, accent.R, accent.G, accent.B));
         var softBorder = UiColors.Frozen(Color.FromArgb(0x66, accent.R, accent.G, accent.B));
@@ -481,6 +491,7 @@ public partial class EventEditorWindow : Window
         HeaderIconBadge.BorderBrush = softBorder;
         HeaderIconPath.Stroke = accentBrush;
         TitleColorDot.Background = accentBrush;
+        UpdateTagVisuals();
 
         bool hasEventColor = !string.IsNullOrWhiteSpace(_color);
         bool hasCellBg = !string.IsNullOrWhiteSpace(_cellBg);
@@ -522,6 +533,40 @@ public partial class EventEditorWindow : Window
             OptColorLabel.Foreground = ModernUi.MutedBrush;
             OptColorLabel.Text = "색상";
         }
+    }
+
+    private void UpdateTagVisuals()
+    {
+        TagChipsPanel.Children.Clear();
+        if (_tags is null) { TagChipsPanel.Visibility = Visibility.Collapsed; return; }
+        var resolved = _tagIds.Select(id => _tags.Get(id)).Where(t => t is not null && !t.Deleted).Cast<Tag>().ToList();
+        foreach (var tag in resolved)
+        {
+            string tid = tag.Id;
+            TagChipsPanel.Children.Add(TagUi.Chip(tag, 11.5, onRemove: () => { _tagIds.Remove(tid); UpdateUi(); }));
+        }
+        TagChipsPanel.Visibility = resolved.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        bool hasTags = resolved.Count > 0;
+        var primaryColor = hasTags ? TagUi.ParseColor(resolved[0].Color) : ModernUi.AccentColor;
+        StyleTile(OptTagBtn, OptTagIcon, OptTagLabel,
+            active: hasTags,
+            highlight: hasTags,
+            activeBg: Color.FromArgb(0x20, primaryColor.R, primaryColor.G, primaryColor.B),
+            activeBorder: Color.FromArgb(0x66, primaryColor.R, primaryColor.G, primaryColor.B),
+            activeFg: primaryColor,
+            text: hasTags ? $"#{resolved[0].Name}" + (resolved.Count > 1 ? $" +{resolved.Count - 1}" : "") : "주제");
+    }
+
+    private void OptTag_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (_tags is null) return;
+        TagPickerPopup.Show(OptTagBtn, _tags, _tagIds, updated =>
+        {
+            _tagIds.Clear();
+            _tagIds.AddRange(updated);
+            UpdateUi();
+        });
     }
 
     private void UpdateDdayVisuals()
@@ -792,7 +837,22 @@ public partial class EventEditorWindow : Window
 
         string? countdownId = _ddayEnabled ? (_existingCountdownId ?? Guid.NewGuid().ToString("N")) : null;
 
-        draft = new EventDraft(TitleBox.Text.Trim(), BodyBox.Text, sd, st, ed, et, rule, _color, reminders, _done, countdownId);
+        string titleText = TitleBox.Text.Trim();
+        var mergedTags = new List<string>(_tagIds);
+        if (_tags is not null)
+        {
+            var parsed = TagSyntax.Parse(titleText);
+            if (parsed.TagNames.Count > 0)
+            {
+                var (resolvedIds, skipped) = TagUi.ResolveInlineTags(this, _tags, _unknownTagPolicy, parsed.TagNames);
+                foreach (var tid in resolvedIds)
+                    if (!mergedTags.Contains(tid, StringComparer.Ordinal)) mergedTags.Add(tid);
+                if (resolvedIds.Count > 0 && parsed.CleanText.Length > 0)
+                    titleText = skipped.Count == 0 ? parsed.CleanText : TagSyntax.FormatInline(parsed.CleanText, skipped);
+            }
+        }
+
+        draft = new EventDraft(titleText, BodyBox.Text, sd, st, ed, et, rule, _color, reminders, _done, countdownId, _tags is not null ? mergedTags : null);
         var problems = draft.Validate();
         if (problems.Count > 0) { error = string.Join(" ", problems); return false; }
         return true;

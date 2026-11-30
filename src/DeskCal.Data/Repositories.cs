@@ -75,33 +75,74 @@ public sealed class HistoryRepository(DeskCalDb db, IClock clock) : RepoBase(db,
 // ---------------------------------------------------------------------------------------------
 public sealed class ItemRepository(DeskCalDb db, IClock clock) : RepoBase(db, clock)
 {
-    internal const string Cols = "id, day, content, bg_color, sort, done, created_at, updated_at, deleted, text_color, series_id, countdown_id";
+    internal const string Cols = "id, day, content, bg_color, sort, done, created_at, updated_at, deleted, text_color, series_id, countdown_id, kind, rating, metric_value, source_event_id";
 
     internal static Item Map(SqliteDataReader r) => new(
         r.GetString(0), r.GetString(1), r.GetString(2), Str(r, 3), r.GetInt32(4), r.GetInt32(5) != 0,
-        r.GetInt64(6), r.GetInt64(7), r.GetInt32(8) != 0, Str(r, 9), Str(r, 10), Str(r, 11));
+        r.GetInt64(6), r.GetInt64(7), r.GetInt32(8) != 0, Str(r, 9), Str(r, 10), Str(r, 11),
+        (ItemKind)r.GetInt32(12),
+        r.IsDBNull(13) ? null : r.GetInt32(13),
+        r.IsDBNull(14) ? null : r.GetDouble(14),
+        Str(r, 15));
 
-    public Item Add(string day, string content, string? bgColor = null)
+    public Item Add(string day, string content, string? bgColor = null) =>
+        AddCore(day, content, bgColor, ItemKind.Todo, null, null, null);
+
+    public Item AddJournal(string day, string content, int? rating = null, double? metricValue = null, string? sourceEventId = null) =>
+        AddCore(day, content, null, ItemKind.Journal, ClampRating(rating), metricValue, sourceEventId);
+
+    private Item AddCore(string day, string content, string? bgColor, ItemKind kind, int? rating, double? metricValue, string? sourceEventId)
     {
         using var c = Db.Open();
         using var tx = c.BeginTransaction();
         using var maxCmd = Cmd(c, "SELECT COALESCE(MAX(sort), -1) + 1 FROM items WHERE day=$d AND deleted=0", tx, ("$d", day));
         int sort = Convert.ToInt32(maxCmd.ExecuteScalar());
-        var item = Insert(c, tx, day, content, sort, bgColor, null);
+        var item = Insert(c, tx, day, content, sort, bgColor, null, kind, rating, metricValue, sourceEventId);
         tx.Commit();
         return item;
     }
 
-    private Item Insert(SqliteConnection c, SqliteTransaction tx, string day, string content, int sort, string? bg, string? text)
+    private Item Insert(SqliteConnection c, SqliteTransaction tx, string day, string content, int sort, string? bg, string? text,
+        ItemKind kind = ItemKind.Todo, int? rating = null, double? metricValue = null, string? sourceEventId = null)
     {
         long now = Clock.NowMs;
-        var item = new Item(NewId(), day, content, bg, sort, false, now, now, false, text);
-        using var cmd = Cmd(c, $"INSERT INTO items({Cols}) VALUES($id,$day,$c,$bg,$s,0,$ca,$ua,0,$tc,NULL,NULL)", tx,
-            ("$id", item.Id), ("$day", day), ("$c", content), ("$bg", bg), ("$s", sort), ("$ca", now), ("$ua", now), ("$tc", text));
+        var item = new Item(NewId(), day, content, bg, sort, false, now, now, false, text, null, null, kind, rating, metricValue, sourceEventId);
+        using var cmd = Cmd(c, $"INSERT INTO items({Cols}) VALUES($id,$day,$c,$bg,$s,0,$ca,$ua,0,$tc,NULL,NULL,$k,$rt,$mv,$se)", tx,
+            ("$id", item.Id), ("$day", day), ("$c", content), ("$bg", bg), ("$s", sort), ("$ca", now), ("$ua", now), ("$tc", text),
+            ("$k", (int)kind), ("$rt", rating), ("$mv", metricValue), ("$se", sourceEventId));
         cmd.ExecuteNonQuery();
-        ActivityLog.Record(c, tx, item.Id, ActivityKind.Created, now, day);
+        if (kind == ItemKind.Todo) ActivityLog.Record(c, tx, item.Id, ActivityKind.Created, now, day);
         return item;
     }
+
+    public bool SetKind(string id, ItemKind kind)
+    {
+        using var c = Db.Open();
+        using var cmd = Cmd(c, "UPDATE items SET kind=$k, done=CASE WHEN $k=1 THEN 0 ELSE done END, updated_at=$u WHERE id=$i AND deleted=0", null,
+            ("$k", (int)kind), ("$u", Clock.NowMs), ("$i", id));
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    public bool SetJournalMeta(string id, int? rating, double? metricValue)
+    {
+        using var c = Db.Open();
+        using var cmd = Cmd(c, "UPDATE items SET rating=$rt, metric_value=$mv, updated_at=$u WHERE id=$i AND deleted=0", null,
+            ("$rt", ClampRating(rating)), ("$mv", metricValue), ("$u", Clock.NowMs), ("$i", id));
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>Past-year items/journals on the same calendar month & day ("On This Day" / 지난 해 오늘).</summary>
+    public IReadOnlyList<Item> GetOnThisDay(DateOnly date)
+    {
+        string mmdd = $"-{date.Month:00}-{date.Day:00}";
+        string current = date.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        using var c = Db.Open();
+        using var cmd = Cmd(c, $"SELECT {Cols} FROM items WHERE deleted=0 AND day LIKE $p AND day < $cur ORDER BY day DESC, sort", null,
+            ("$p", "%" + mmdd), ("$cur", current));
+        return ReadAll(cmd, Map);
+    }
+
+    private static int? ClampRating(int? r) => r is { } v ? Math.Clamp(v, 1, 5) : null;
 
     /// <summary>
     /// Replace the whole day's list with the given lines (blank lines are dropped, trailing spaces trimmed).

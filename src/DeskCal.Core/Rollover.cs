@@ -30,7 +30,7 @@ public static class RolloverPlanner
         var list = new List<OverdueItem>();
         foreach (var i in items)
         {
-            if (i.Done || i.Deleted || i.SeriesId is not null || i.CountdownId is not null) continue;
+            if (i.Done || i.Deleted || i.IsJournal || i.SeriesId is not null || i.CountdownId is not null) continue;
             if (!CountdownCalc.TryParseDate(i.Day, out var day) || day >= today || day < first) continue;
             list.Add(new OverdueItem(i.Id, i.Day, i.Content, today.DayNumber - day.DayNumber, timesMoved is not null && timesMoved.TryGetValue(i.Id, out int n) ? n : 0));
         }

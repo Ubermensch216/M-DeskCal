@@ -191,5 +191,39 @@ internal static class Migrations
         """,
         // v9: link an event to a D-day countdown (matching items.countdown_id)
         "ALTER TABLE events ADD COLUMN countdown_id TEXT;",
+        // v10: topic tags (#tag) shared by events and day-cell items
+        """
+        CREATE TABLE tags(
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            norm_name TEXT NOT NULL,
+            color TEXT NOT NULL,
+            icon TEXT,
+            sort INTEGER NOT NULL DEFAULT 0,
+            archived INTEGER NOT NULL DEFAULT 0,
+            private INTEGER NOT NULL DEFAULT 0,
+            goal TEXT,
+            journal TEXT,
+            rules TEXT,
+            updated_at INTEGER NOT NULL,
+            deleted INTEGER NOT NULL DEFAULT 0);
+        CREATE UNIQUE INDEX ix_tags_norm ON tags(norm_name) WHERE deleted = 0;
+
+        CREATE TABLE entity_tags(
+            entity TEXT NOT NULL,
+            entity_id TEXT NOT NULL,
+            tag_id TEXT NOT NULL,
+            pos INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(entity, entity_id, tag_id));
+        CREATE INDEX ix_entity_tags_entity ON entity_tags(entity, entity_id, pos);
+        CREATE INDEX ix_entity_tags_tag ON entity_tags(tag_id, entity);
+        """,
+        // v11: unified topic journal entries inside items (kind: 0=Todo, 1=Journal; optional rating, numeric metric, linked event)
+        """
+        ALTER TABLE items ADD COLUMN kind INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE items ADD COLUMN rating INTEGER;
+        ALTER TABLE items ADD COLUMN metric_value REAL;
+        ALTER TABLE items ADD COLUMN source_event_id TEXT;
+        """,
     ];
 }

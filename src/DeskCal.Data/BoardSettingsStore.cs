@@ -24,6 +24,8 @@ public sealed class BoardSettingsStore(SettingsStore store)
             ShowCompleted = store.GetBool(Prefix + "show_completed", d.ShowCompleted),
             MoveDoneToBottom = store.GetBool(Prefix + "done_to_bottom", d.MoveDoneToBottom),
             ShowReminderMark = store.GetBool(Prefix + "reminder_mark", d.ShowReminderMark),
+            TagDisplay = Enum(store, "tag_display", d.TagDisplay),
+            UnknownTag = Enum(store, "unknown_tag", d.UnknownTag),
             LineGap = store.GetInt(Prefix + "line_gap", d.LineGap),
             PastWeeks = store.GetInt(Prefix + "past_weeks", d.PastWeeks),
             CompleteSound = store.GetBool(Prefix + "complete_sound", d.CompleteSound),
@@ -66,6 +68,8 @@ public sealed class BoardSettingsStore(SettingsStore store)
         store.SetBool(Prefix + "show_completed", s.ShowCompleted);
         store.SetBool(Prefix + "done_to_bottom", s.MoveDoneToBottom);
         store.SetBool(Prefix + "reminder_mark", s.ShowReminderMark);
+        store.SetString(Prefix + "tag_display", s.TagDisplay.ToString());
+        store.SetString(Prefix + "unknown_tag", s.UnknownTag.ToString());
         store.SetInt(Prefix + "line_gap", s.LineGap);
         store.SetInt(Prefix + "past_weeks", s.PastWeeks);
         store.SetBool(Prefix + "complete_sound", s.CompleteSound);

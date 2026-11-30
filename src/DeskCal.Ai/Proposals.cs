@@ -32,6 +32,7 @@ public static class ProposalFactory
         var (rrule, ext) = e.Rule.ToColumns(date);
         if ((rrule ?? ext) is { } rule) args["rrule"] = rule;
         if (e.ReminderMinutes.Count > 0) args["reminder_minutes"] = new JsonArray(e.ReminderMinutes.Select(m => (JsonNode)JsonValue.Create(m)!).ToArray());
+        if (e.Tags is { Count: > 0 }) args["tags"] = new JsonArray(e.Tags.Select(t => (JsonNode)JsonValue.Create(t)!).ToArray());
 
         string json = args.ToJsonString(new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
         using var doc = JsonDocument.Parse(json);

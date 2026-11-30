@@ -21,7 +21,8 @@ public static partial class JsonExchange
 
     internal sealed record Doc(
         string? Format, int Version, string? ExportedAt,
-        List<ExItem>? Items, List<ExEvent>? Events, List<Countdown>? Countdowns, List<ExNote>? Notes);
+        List<ExItem>? Items, List<ExEvent>? Events, List<Countdown>? Countdowns, List<ExNote>? Notes,
+        List<ExTag>? Tags = null);
 
     [JsonSourceGenerationOptions(
         WriteIndented = true,
@@ -33,7 +34,8 @@ public static partial class JsonExchange
 
     public static string Write(ExchangeBundle bundle, DateTimeOffset exportedAt) =>
         JsonSerializer.Serialize(new Doc(FormatName, Version, exportedAt.ToString("yyyy-MM-ddTHH:mm:sszzz"),
-            [.. bundle.Items], [.. bundle.Events], [.. bundle.Countdowns], [.. bundle.Notes]), Context.Doc);
+            [.. bundle.Items], [.. bundle.Events], [.. bundle.Countdowns], [.. bundle.Notes],
+            bundle.Tags is { Count: > 0 } ? [.. bundle.Tags] : null), Context.Doc);
 
     /// <exception cref="ExchangeFormatException">Not JSON, not this program's file, or from a newer version.</exception>
     public static ExchangeReadResult Read(string text)
@@ -47,6 +49,6 @@ public static partial class JsonExchange
         if (doc.Version > Version)
             throw new ExchangeFormatException($"더 새로운 버전(v{doc.Version})으로 만든 파일입니다. 프로그램을 업데이트한 뒤 다시 시도하세요.");
 
-        return ExchangeCleaner.Clean(new ExchangeBundle(doc.Items ?? [], doc.Events ?? [], doc.Countdowns ?? [], doc.Notes ?? []));
+        return ExchangeCleaner.Clean(new ExchangeBundle(doc.Items ?? [], doc.Events ?? [], doc.Countdowns ?? [], doc.Notes ?? [], doc.Tags));
     }
 }

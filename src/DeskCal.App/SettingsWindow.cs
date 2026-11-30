@@ -37,17 +37,20 @@ internal sealed record SettingsHost(
     Action OpenDataFolder,
     Action ShowDiagnostics,
     AiHost? Ai = null,
-    GitSyncHost? Git = null);
+    GitSyncHost? Git = null,
+    DeskCal.Data.TagRepository? Tags = null,
+    Action? OnTagsChanged = null,
+    Action<string?>? OpenTagDetail = null);
 
 /// <summary>
-/// "캘린더 설정": the full set of options, in seven tabs. The gear's quick menu holds the handful used every day;
+/// "캘린더 설정": the full set of options, in nine tabs. The gear's quick menu holds the handful used every day;
 /// everything else is here.
 /// </summary>
 internal sealed class SettingsWindow : Window
 {
     private static SettingsWindow? _open;
 
-    public const int SyncTabIndex = 6, AboutTabIndex = 7, TabCount = 8;
+    public const int TagsTabIndex = 2, SyncTabIndex = 7, AboutTabIndex = 8, TabCount = 9;
 
     private static readonly Color Accent = Color.FromRgb(0x2F, 0x8C, 0xFF);
     private static readonly SolidColorBrush AccentBrush = Frozen(Accent);
@@ -96,6 +99,7 @@ internal sealed class SettingsWindow : Window
         [
             ("캘린더 설정", "캘린더", ModernUi.Icons.CalendarPlus, CalendarTab),
             ("캘린더 설정", "셀", ModernUi.Icons.Layout, CellTab),
+            ("캘린더 설정", "주제", ModernUi.Icons.Hash, TagsTab),
             ("캘린더 설정", "글꼴 및 색상", ModernUi.Icons.Droplet, FontTab),
             ("캘린더 설정", "고급", ModernUi.Icons.GroupSettings, AdvancedTab),
             ("기능 · 서비스", "부가 기능", ModernUi.Icons.Layers, AddonsTab),
@@ -278,6 +282,182 @@ internal sealed class SettingsWindow : Window
             RowToggle("알림 표시 (🔔)", "알림이 걸린 항목 옆에 종 표시", () => S.ShowReminderMark, v => Apply(s => s with { ShowReminderMark = v })),
             RowToggle("완료 효과음", null, () => S.CompleteSound, v => Apply(s => s with { CompleteSound = v })),
             RowToggle("알림음", null, () => S.ReminderSound, v => Apply(s => s with { ReminderSound = v }))));
+        return page;
+    }
+
+    private UIElement TagsTab()
+    {
+        var page = new StackPanel();
+        if (_h.Tags is null)
+        {
+            page.Children.Add(Card("주제 (태그)", RowCustom("주제 관리", "이 화면에서는 주제를 편집할 수 없습니다.", null)));
+            return page;
+        }
+        var repo = _h.Tags;
+
+        // 1) Display & input options
+        var displayCombo = new ComboBox { Width = 180 };
+        displayCombo.Items.Add("색 점 (권장)");
+        displayCombo.Items.Add("아이콘 (이모지)");
+        displayCombo.Items.Add("이름 칩 (#주제)");
+        displayCombo.Items.Add("표시 안 함 (툴팁만)");
+        displayCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && displayCombo.SelectedIndex >= 0)
+                Apply(s => s with { TagDisplay = (TagCellDisplay)displayCombo.SelectedIndex });
+        };
+
+        var unknownCombo = new ComboBox { Width = 180 };
+        unknownCombo.Items.Add("새로 만들지 묻기");
+        unknownCombo.Items.Add("자동으로 새 주제 생성");
+        unknownCombo.Items.Add("무시 (글자 그대로 유지)");
+        unknownCombo.SelectionChanged += (_, _) =>
+        {
+            if (!_syncing && unknownCombo.SelectedIndex >= 0)
+                Apply(s => s with { UnknownTag = (UnknownTagPolicy)unknownCombo.SelectedIndex });
+        };
+
+        _sync.Add(() =>
+        {
+            displayCombo.SelectedIndex = (int)S.TagDisplay;
+            unknownCombo.SelectedIndex = (int)S.UnknownTag;
+        });
+
+        page.Children.Add(Card("표시 및 입력",
+            RowCustom("셀에 주제 표시", "달력 칸에서 일정·할 일의 주 주제를 보여 주는 방식 (단일 행 모드는 색 점 고정)", displayCombo),
+            RowCustom("미등록 #주제 처리", "일정 제목이나 할 일에 등록되지 않은 #단어를 적었을 때 동작", unknownCombo)));
+
+        // 2) Tag registry list
+        var listPanel = new StackPanel();
+        var statusNote = new TextBlock { Foreground = MutedBrush, FontSize = 11.5, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap };
+
+        void Notify() { RebuildList(); _h.OnTagsChanged?.Invoke(); }
+
+        void RebuildList()
+        {
+            listPanel.Children.Clear();
+            var all = repo.List(includeArchived: true).ToList();
+            var usage = repo.GetUsageCounts();
+
+            if (all.Count == 0)
+            {
+                listPanel.Children.Add(new TextBlock
+                {
+                    Text = "등록된 주제가 없습니다. 아래 기본 템플릿으로 시작하거나 '+ 새 주제 추가'를 눌러 만드세요.",
+                    Foreground = MutedBrush, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 6),
+                });
+                statusNote.Text = "";
+                return;
+            }
+
+            for (int idx = 0; idx < all.Count; idx++)
+            {
+                var tag = all[idx];
+                int i = idx;
+                var (evCnt, itCnt) = usage.TryGetValue(tag.Id, out var u) ? u : (0, 0);
+
+                var row = new Grid { Margin = new Thickness(0, 3, 0, 3) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var chip = TagUi.Chip(tag, 12);
+                chip.Margin = new Thickness(0, 0, 8, 0);
+                chip.Opacity = tag.Archived ? 0.5 : 1.0;
+                row.Children.Add(chip);
+
+                var metaParts = new List<string> { $"일정 {evCnt} · 할 일 {itCnt}" };
+                if (tag.Goal is { IsActive: true } g)
+                    metaParts.Add($"목표 {(g.Per == TagGoalPeriod.Week ? "주" : "월")} {g.Target}{(g.Kind == TagGoalKind.Minutes ? "분" : "회")}");
+                if (tag.IsPrivate) metaParts.Add("🔒 비공개");
+                if (tag.Archived) metaParts.Add("보관됨");
+                var meta = new TextBlock
+                {
+                    Text = string.Join("  ·  ", metaParts), Foreground = MutedBrush, FontSize = 11.5,
+                    VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                Grid.SetColumn(meta, 1);
+                row.Children.Add(meta);
+
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                void AddSmall(string text, string tip, bool enabled, Action click)
+                {
+                    var b = ModernUi.ChipBtn(text, (_, _) => click());
+                    b.ToolTip = tip;
+                    b.IsEnabled = enabled;
+                    b.Margin = new Thickness(3, 0, 0, 0);
+                    btns.Children.Add(b);
+                }
+                AddSmall("↑", "위로", i > 0, () =>
+                {
+                    var ids = all.Select(x => x.Id).ToList();
+                    (ids[i - 1], ids[i]) = (ids[i], ids[i - 1]);
+                    repo.Reorder(ids);
+                    Notify();
+                });
+                AddSmall("↓", "아래로", i < all.Count - 1, () =>
+                {
+                    var ids = all.Select(x => x.Id).ToList();
+                    (ids[i + 1], ids[i]) = (ids[i], ids[i + 1]);
+                    repo.Reorder(ids);
+                    Notify();
+                });
+                AddSmall("편집", "이름·색·아이콘·목표 편집", true, () =>
+                {
+                    if (TagEditDialog.Show(this, repo, tag) is not null) Notify();
+                });
+                if (_h.OpenTagDetail is { } openDetail)
+                    AddSmall("모아보기", "이 주제의 일지·타임라인·히트맵 보기", true, () => openDetail(tag.Id));
+                AddSmall("합치기", "다른 주제로 통합", all.Count > 1, () =>
+                {
+                    if (TagMergeDialog.Show(this, repo, tag)) Notify();
+                });
+                AddSmall(tag.Archived ? "복원" : "보관", tag.Archived ? "입력 후보로 복원" : "입력 후보에서 숨김 (기록 유지)", true, () =>
+                {
+                    repo.SetArchived(tag.Id, !tag.Archived);
+                    Notify();
+                });
+                AddSmall("삭제", "주제 삭제 (항목은 미분류로 남음)", true, () =>
+                {
+                    int total = evCnt + itCnt;
+                    string msg = total > 0
+                        ? $"#{tag.Name} 주제를 삭제할까요?\n연결된 {total}건(일정 {evCnt} · 할 일 {itCnt})은 삭제되지 않고 미분류로 남습니다."
+                        : $"#{tag.Name} 주제를 삭제할까요?";
+                    if (System.Windows.MessageBox.Show(this, msg, "주제 삭제", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                    {
+                        repo.SoftDelete(tag.Id);
+                        Notify();
+                    }
+                });
+                Grid.SetColumn(btns, 2);
+                row.Children.Add(btns);
+
+                listPanel.Children.Add(new Border
+                {
+                    BorderBrush = LineBrush, BorderThickness = new Thickness(0, idx == 0 ? 0 : 1, 0, 0),
+                    Padding = new Thickness(0, 6, 0, 6), Child = row,
+                });
+            }
+            statusNote.Text = $"총 {all.Count}개 주제 (활성 {all.Count(t => !t.Archived)} · 보관 {all.Count(t => t.Archived)})";
+        }
+
+        var actions = new WrapPanel { Margin = new Thickness(0, 2, 0, 8) };
+        var addBtn = ModernUi.PrimaryBtn("+ 새 주제 추가", (_, _) => { if (TagEditDialog.Show(this, repo) is not null) Notify(); });
+        addBtn.Margin = new Thickness(0, 0, 8, 4);
+        actions.Children.Add(addBtn);
+        var workerBtn = ModernUi.SecondaryBtn("직장인 기본 템플릿", (_, _) => { repo.ApplyPreset(TagPresets.Worker); Notify(); });
+        workerBtn.Margin = new Thickness(0, 0, 6, 4);
+        actions.Children.Add(workerBtn);
+        var studentBtn = ModernUi.SecondaryBtn("학생 기본 템플릿", (_, _) => { repo.ApplyPreset(TagPresets.Student); Notify(); });
+        studentBtn.Margin = new Thickness(0, 0, 6, 4);
+        actions.Children.Add(studentBtn);
+
+        RebuildList();
+        var wrap = new StackPanel();
+        wrap.Children.Add(actions);
+        wrap.Children.Add(listPanel);
+        wrap.Children.Add(statusNote);
+        page.Children.Add(Card("주제 목록", Pad(wrap)));
         return page;
     }
 

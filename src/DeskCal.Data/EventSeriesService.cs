@@ -15,7 +15,8 @@ public sealed record EventDraft(
     RecurrenceRule Rule, string? Color,
     IReadOnlyList<ReminderSpec> Reminders,
     bool Done = false,
-    string? CountdownId = null)
+    string? CountdownId = null,
+    IReadOnlyList<string>? TagIds = null)
 {
     public bool AllDay => StartTime is null;
 
@@ -45,14 +46,14 @@ public sealed record EventDraft(
         return errors;
     }
 
-    public static EventDraft From(EventEntry e, IEnumerable<Reminder> reminders)
+    public static EventDraft From(EventEntry e, IEnumerable<Reminder> reminders, IReadOnlyList<string>? tagIds = null)
     {
         EventTime.TryParse(e.Start, out var sd, out var st);
         DateOnly? ed = null; TimeOnly? et = null;
         if (EventTime.TryParse(e.End, out var d1, out var t1)) { ed = d1; et = t1; }
         return new EventDraft(e.Title, e.Body, sd, st, ed, et, RecurrenceRule.From(e), e.Color,
             reminders.Select(r => new ReminderSpec(r.OffsetMinutes, r.CustomTime, r.Sound)).ToList(),
-            e.Done, e.CountdownId);
+            e.Done, e.CountdownId, tagIds);
     }
 }
 
@@ -65,6 +66,7 @@ public sealed class EventSeriesService(DeskCalDb db, IClock clock, Func<DateOnly
     private readonly EventRepository _events = new(db, clock);
     private readonly ReminderRepository _reminders = new(db, clock);
     private readonly CountdownRepository _countdowns = new(db, clock);
+    private readonly TagRepository _tags = new(db, clock);
 
     public EventEntry Create(EventDraft d)
     {
@@ -72,13 +74,14 @@ public sealed class EventSeriesService(DeskCalDb db, IClock clock, Func<DateOnly
         var (rr, ext) = d.Rule.ToColumns(d.StartDate);
         var e = _events.Add(d.Title.Trim(), d.StartText, d.EndText(), d.AllDay, null, rr, ext, d.Body, d.Color, d.Done ? 1 : 0, d.CountdownId);
         SetReminders(e.Id, d);
+        if (d.TagIds is { Count: > 0 }) _tags.SetEntityTags(EntityNames.Event, e.Id, d.TagIds);
         return e;
     }
 
     public EventDraft? Load(string id)
     {
         var e = _events.Get(id);
-        return e is null || e.Deleted ? null : EventDraft.From(e, _reminders.GetByOwner(ReminderOwner.Event, id));
+        return e is null || e.Deleted ? null : EventDraft.From(e, _reminders.GetByOwner(ReminderOwner.Event, id), _tags.GetEntityTagIds(EntityNames.Event, id));
     }
 
     // ---- edit ------------------------------------------------------------------
@@ -98,6 +101,7 @@ public sealed class EventSeriesService(DeskCalDb db, IClock clock, Func<DateOnly
         if (ok)
         {
             SetReminders(id, d);
+            if (d.TagIds is not null) _tags.SetEntityTags(EntityNames.Event, id, d.TagIds);
             SyncLinkedCountdown(d);
         }
         return ok;
@@ -113,7 +117,8 @@ public sealed class EventSeriesService(DeskCalDb db, IClock clock, Func<DateOnly
         _events.AddException(id, occurrence);
         // If the stand-alone copy keeps the series' countdown id, don't share one id across two events.
         string? ownCountdown = d.CountdownId is not null && d.CountdownId == old.CountdownId ? null : d.CountdownId;
-        return Create(d with { Rule = RecurrenceRule.None, CountdownId = ownCountdown });
+        var tagIds = d.TagIds ?? _tags.GetEntityTagIds(EntityNames.Event, id);
+        return Create(d with { Rule = RecurrenceRule.None, CountdownId = ownCountdown, TagIds = tagIds });
     }
 
     /// <summary>Change this occurrence and all following ones: the original series ends the day before, a new one starts here.</summary>
@@ -134,9 +139,10 @@ public sealed class EventSeriesService(DeskCalDb db, IClock clock, Func<DateOnly
             newRule = newRule with { Count = Math.Max(1, total - used) };
         }
 
+        var tagIds = d.TagIds ?? _tags.GetEntityTagIds(EntityNames.Event, id);
         if (!EndSeriesBefore(old, oldRule, start, occurrence)) DeleteAll(id);
         string? ownCountdown = d.CountdownId is not null && d.CountdownId == old.CountdownId ? null : d.CountdownId;
-        return Create(d with { Rule = newRule, CountdownId = ownCountdown });
+        return Create(d with { Rule = newRule, CountdownId = ownCountdown, TagIds = tagIds });
     }
 
     // ---- delete ----------------------------------------------------------------

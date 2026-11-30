@@ -64,7 +64,7 @@ public sealed class ItemSeriesRepository(DeskCalDb db, IClock clock, Func<DateOn
             "ON CONFLICT(id) DO UPDATE SET rrule=$r, ext_rule=$e, start_day=$s, remind=$m, generated_until=$g",
             ("$i", seriesId), ("$r", rrule), ("$e", ext), ("$s", item.Day), ("$m", remind), ("$g", item.Day));
 
-        int made = Fill(c, tx, seriesId, rule, start, item.Day, item.Content, item.BgColor, item.TextColor, Parse(remind), today);
+        int made = Fill(c, tx, seriesId, rule, start, item.Day, item.Content, item.BgColor, item.TextColor, Parse(remind), today, item.Id);
         tx.Commit();
         return made;
     }
@@ -110,7 +110,7 @@ public sealed class ItemSeriesRepository(DeskCalDb db, IClock clock, Func<DateOn
 
             string remind = ScalarString(c, tx, "SELECT remind FROM item_series WHERE id=$s", ("$s", id)) ?? "";
             total += Fill(c, tx, id, series.Rule, series.StartDay, series.GeneratedUntil ?? Fmt(series.StartDay),
-                last.Content, last.BgColor, last.TextColor, Parse(remind), today);
+                last.Content, last.BgColor, last.TextColor, Parse(remind), today, last.Id);
         }
         tx.Commit();
         return total;
@@ -120,7 +120,7 @@ public sealed class ItemSeriesRepository(DeskCalDb db, IClock clock, Func<DateOn
 
     /// <summary>Insert the occurrences after <paramref name="after"/> up to the horizon, and record how far the series now reaches.</summary>
     private int Fill(SqliteConnection c, SqliteTransaction tx, string seriesId, RecurrenceRule rule, DateOnly start, string after,
-                     string content, string? bg, string? text, IReadOnlyList<ItemReminderSpec> reminders, DateOnly today)
+                     string content, string? bg, string? text, IReadOnlyList<ItemReminderSpec> reminders, DateOnly today, string? templateItemId = null)
     {
         TryDay(after, out var afterDay);
         // A year ahead of today - or of the series' own start when that lies further out than today.
@@ -146,12 +146,14 @@ public sealed class ItemSeriesRepository(DeskCalDb db, IClock clock, Func<DateOn
             string id = OccurrenceId(seriesId, day);
             if (ScalarString(c, tx, "SELECT COUNT(*) FROM items WHERE id=$i", ("$i", id)) != "0") id = NewId();     // e.g. that occurrence was moved to another day
             Exec(c, tx,
-                $"INSERT INTO items({ItemRepository.Cols}) VALUES($id,$day,$c,$bg,$s,0,$n,$n,0,$tc,$sid,NULL)",
+                $"INSERT INTO items({ItemRepository.Cols}) VALUES($id,$day,$c,$bg,$s,0,$n,$n,0,$tc,$sid,NULL,0,NULL,NULL,NULL)",
                 ("$id", id), ("$day", day), ("$c", content), ("$bg", bg), ("$s", sort), ("$n", now), ("$tc", text), ("$sid", seriesId));
             foreach (var spec in reminders)
                 Exec(c, tx,
                     "INSERT INTO reminders(id, owner_type, owner_id, offset_minutes, custom_time, sound, fired_at) VALUES($id,0,$o,$m,$t,NULL,$f)",
                     ("$id", NewId()), ("$o", id), ("$m", spec.OffsetMinutes), ("$t", spec.Time), ("$f", now));
+            if (templateItemId is not null)
+                TagRepository.CopyEntityTagsInTx(c, tx, EntityNames.Item, templateItemId, id);
             lastDay = d;
             made++;
         }
@@ -173,6 +175,7 @@ public sealed class ItemSeriesRepository(DeskCalDb db, IClock clock, Func<DateOn
     {
         const string ids = "(SELECT id FROM items WHERE series_id=$s AND day > $d)";
         Exec(c, tx, $"DELETE FROM reminders WHERE owner_type=0 AND owner_id IN {ids}", ("$s", seriesId), ("$d", day));
+        Exec(c, tx, $"DELETE FROM entity_tags WHERE entity='item' AND entity_id IN {ids}", ("$s", seriesId), ("$d", day));
         Exec(c, tx, $"DELETE FROM history WHERE entity='item' AND entity_id IN {ids}", ("$s", seriesId), ("$d", day));
         Exec(c, tx, "DELETE FROM items WHERE series_id=$s AND day > $d", ("$s", seriesId), ("$d", day));
     }

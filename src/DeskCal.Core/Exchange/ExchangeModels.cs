@@ -8,20 +8,23 @@ namespace DeskCal.Core.Exchange;
 /// <summary>A reminder as written to / read from a file: minutes before the start, plus an optional clock time for all-day owners.</summary>
 public sealed record ExReminder(int OffsetMinutes, string? CustomTime);
 
+public sealed record ExTag(string Id, string Name, string Color, string? Icon = null, bool Archived = false, bool IsPrivate = false);
+
 public sealed record ExItem(
     string Id, string Day, string Content, bool Done, string? BgColor, string? TextColor, int Sort,
-    IReadOnlyList<ExReminder> Reminders);
+    IReadOnlyList<ExReminder> Reminders, IReadOnlyList<string>? Tags = null);
 
 /// <param name="Exceptions">Skipped occurrence dates ("yyyy-MM-dd") of a repeating event.</param>
 public sealed record ExEvent(
     string Id, string Title, string Body, string Start, string? End, bool AllDay, string? RRule, string? ExtRule, string? Color,
-    IReadOnlyList<string> Exceptions, IReadOnlyList<ExReminder> Reminders);
+    IReadOnlyList<string> Exceptions, IReadOnlyList<ExReminder> Reminders, IReadOnlyList<string>? Tags = null);
 
 public sealed record ExNote(string Id, string Title, string Content, string? Color);
 
-/// <summary>Everything one file can carry. CSV and ICS only carry items and events.</summary>
+/// <summary>Everything one file can carry. CSV and ICS only carry items and events (and their tag names).</summary>
 public sealed record ExchangeBundle(
-    IReadOnlyList<ExItem> Items, IReadOnlyList<ExEvent> Events, IReadOnlyList<Countdown> Countdowns, IReadOnlyList<ExNote> Notes)
+    IReadOnlyList<ExItem> Items, IReadOnlyList<ExEvent> Events, IReadOnlyList<Countdown> Countdowns, IReadOnlyList<ExNote> Notes,
+    IReadOnlyList<ExTag>? Tags = null)
 {
     public static ExchangeBundle Empty { get; } = new([], [], [], []);
     public int Total => Items.Count + Events.Count + Countdowns.Count + Notes.Count;
@@ -74,7 +77,7 @@ public static class ExchangeCleaner
             string id = string.IsNullOrWhiteSpace(i.Id) ? ExchangeIds.Stable("item-", $"{i.Day}|{content}|{items.Count}") : i.Id.Trim();
             if (!seen.Add("i:" + id)) { skipped++; continue; }
             items.Add(new ExItem(id, CountdownCalc.Format(day), content, i.Done, ExchangeIds.CleanColor(i.BgColor), ExchangeIds.CleanColor(i.TextColor),
-                i.Sort, CleanReminders(i.Reminders)));
+                i.Sort, CleanReminders(i.Reminders), CleanTags(i.Tags)));
         }
 
         var events = new List<ExEvent>();
@@ -114,7 +117,7 @@ public static class ExchangeCleaner
                 ? (e.Exceptions ?? []).Where(x => CountdownCalc.TryParseDate(x, out _)).Distinct().ToList()
                 : [];
             events.Add(new ExEvent(id, title, body, start, end, t0 is null, repeating ? NullIfBlank(rr) : null, repeating ? NullIfBlank(ext) : null,
-                ExchangeIds.CleanColor(e.Color), exceptions, CleanReminders(e.Reminders)));
+                ExchangeIds.CleanColor(e.Color), exceptions, CleanReminders(e.Reminders), CleanTags(e.Tags)));
         }
 
         var countdowns = new List<Countdown>();
@@ -135,8 +138,29 @@ public static class ExchangeCleaner
             notes.Add(n with { Id = id, Title = n.Title ?? "", Content = (n.Content ?? "").Length > MaxBody ? n.Content![..MaxBody] : n.Content ?? "", Color = ExchangeIds.CleanColor(n.Color) });
         }
 
+        var tags = new List<ExTag>();
+        var seenTags = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in raw.Tags ?? [])
+        {
+            string? norm = TagSyntax.NormalizeName(t.Name);
+            if (norm is null || !seenTags.Add(TagSyntax.CanonicalKey(norm))) continue;
+            string tid = string.IsNullOrWhiteSpace(t.Id) ? ExchangeIds.Stable("tag-", TagSyntax.CanonicalKey(norm)) : t.Id.Trim();
+            tags.Add(new ExTag(tid, norm, ExchangeIds.CleanColor(t.Color) ?? TagPresets.ColorForIndex(tags.Count),
+                string.IsNullOrWhiteSpace(t.Icon) ? null : t.Icon.Trim(), t.Archived, t.IsPrivate));
+        }
+
         if (skipped > 0) warnings.Add($"읽을 수 없거나 중복된 항목 {skipped}건을 건너뜀");
-        return new ExchangeReadResult(new ExchangeBundle(items, events, countdowns, notes), warnings);
+        return new ExchangeReadResult(new ExchangeBundle(items, events, countdowns, notes, tags.Count > 0 ? tags : null), warnings);
+    }
+
+    private static IReadOnlyList<string>? CleanTags(IReadOnlyList<string>? raw)
+    {
+        if (raw is null || raw.Count == 0) return null;
+        var list = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var t in raw)
+            if (TagSyntax.NormalizeName(t) is { } n && seen.Add(TagSyntax.CanonicalKey(n))) list.Add(n);
+        return list.Count > 0 ? list : null;
     }
 
     private static string? NullIfBlank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();

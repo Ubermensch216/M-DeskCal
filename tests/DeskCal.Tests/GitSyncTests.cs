@@ -195,6 +195,35 @@ public sealed class CalendarSnapshotTests : IDisposable
         Assert.Equal(a, b);
         Assert.Equal(a.Count, _a.Items.GetRange("2026-01-01", "2028-12-31").Select(i => i.Day).Distinct().Count());   // one per day, no doubles
     }
+
+    [Fact]
+    public void Unknown_json_fields_survive_parse_apply_edit_and_collect_roundtrip()
+    {
+        var item = _a.Items.Add("2026-11-20", "운동");
+        var snap = Snap(_a);
+        var orig = snap.Collect().Docs[$"items/{item.Id}"];
+        // simulate a newer client adding unknown fields (including nested objects in unsorted key order)
+        string fromNewer = orig.Text.TrimEnd();
+        fromNewer = fromNewer[..^1] + ",\n  \"futureFlag\": true,\n  \"futureMeta\": { \"z\": 2, \"a\": [1, 2] }\n}\n";
+
+        var parsed = CalendarSnapshot.ParseRemote("items", fromNewer);
+        Assert.Contains("\"futureFlag\": true", parsed.Text);
+        Assert.Contains("\"a\": [", parsed.Text);
+
+        var applied = Snap(_b).Apply([parsed], [], new Dictionary<string, string>());
+        Assert.Contains(parsed.Key, applied.Done);
+
+        // roundtrip collect matches canonical parsed doc exactly
+        var back = Snap(_b).Collect().Docs[parsed.Key];
+        Assert.Equal(parsed.Text, back.Text);
+
+        // even after local edit on older client, unknown fields are preserved
+        _b.Items.UpdateContent(item.Id, "운동 수정");
+        var afterEdit = Snap(_b).Collect().Docs[parsed.Key];
+        Assert.Contains("\"content\": \"운동 수정\"", afterEdit.Text);
+        Assert.Contains("\"futureFlag\": true", afterEdit.Text);
+        Assert.Contains("\"futureMeta\":", afterEdit.Text);
+    }
 }
 
 /// <summary>Two "computers" (two databases, two checkouts) sharing a calendar folder through a real git repository on disk.</summary>

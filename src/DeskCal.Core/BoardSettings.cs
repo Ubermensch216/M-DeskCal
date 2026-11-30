@@ -60,6 +60,10 @@ public sealed record BoardSettings
     public bool MoveDoneToBottom { get; init; }
     /// <summary>Draw the bell next to items that have a reminder.</summary>
     public bool ShowReminderMark { get; init; } = true;
+    /// <summary>How topic tags appear inside calendar cells.</summary>
+    public TagCellDisplay TagDisplay { get; init; } = TagCellDisplay.ColorDot;
+    /// <summary>How inline unregistered #tags are handled when saving.</summary>
+    public UnknownTagPolicy UnknownTag { get; init; } = UnknownTagPolicy.Ask;
     /// <summary>Extra space above each item line in a day cell, in pixels (0-8).</summary>
     public int LineGap { get; init; } = 1;
     public bool CompleteSound { get; init; } = true;
@@ -113,6 +117,8 @@ public sealed record BoardSettings
         LineDays = Math.Clamp(LineDays, 7, 31),
         WeekRule = Enum.IsDefined(WeekRule) ? WeekRule : WeekNumberRule.Iso,
         Bullet = Enum.IsDefined(Bullet) ? Bullet : BulletStyle.Dot,
+        TagDisplay = Enum.IsDefined(TagDisplay) ? TagDisplay : TagCellDisplay.ColorDot,
+        UnknownTag = Enum.IsDefined(UnknownTag) ? UnknownTag : UnknownTagPolicy.Ask,
         OffDaysMask = OffDaysMask & 0x7F,
         FontSize = Math.Clamp(FontSize, 8, 48),
         BackgroundOpacity = Math.Clamp(BackgroundOpacity, 0.0, 1.0),

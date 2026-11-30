@@ -480,8 +480,8 @@
                             </DockPanel>
                         </Border>
 
-                        <!-- 5-Icon Quick Option Bar (mirrors day-cell editor: 완료, 색상, 반복, 알림, D-Day) -->
-                        <UniformGrid Columns="5" Margin="-3,0,-3,0">
+                        <!-- 6-Icon Quick Option Bar (완료, 주제, 색상, 반복, 알림, D-Day) -->
+                        <UniformGrid Columns="6" Margin="-3,0,-3,0">
                             <!-- 1. 완료 -->
                             <Border x:Name="OptDoneBtn" Style="{StaticResource OptTile}" ToolTip="완료 체크 표시" MouseLeftButtonUp="OptDone_Click">
                                 <StackPanel HorizontalAlignment="Center">
@@ -492,6 +492,20 @@
                                               StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="24" Height="24"/>
                                     </Viewbox>
                                     <TextBlock x:Name="OptDoneLabel" Text="완료" FontSize="11" FontWeight="SemiBold"
+                                               Foreground="#64748B" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 2. 주제 (#태그) -->
+                            <Border x:Name="OptTagBtn" Style="{StaticResource OptTile}" ToolTip="주제(#태그) 선택" MouseLeftButtonUp="OptTag_Click">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <Viewbox Width="18" Height="18" Margin="0,0,0,3">
+                                        <Path x:Name="OptTagIcon"
+                                              Data="M4 9h16M4 15h16M10 3L8 21M16 3l-2 18"
+                                              Stroke="#64748B" StrokeThickness="1.9" StrokeStartLineCap="Round"
+                                              StrokeEndLineCap="Round" StrokeLineJoin="Round" Fill="Transparent" Width="24" Height="24"/>
+                                    </Viewbox>
+                                    <TextBlock x:Name="OptTagLabel" Text="주제" FontSize="11" FontWeight="SemiBold"
                                                Foreground="#64748B" HorizontalAlignment="Center" TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
                             </Border>
@@ -557,6 +571,7 @@
                                 </StackPanel>
                             </Border>
                         </UniformGrid>
+                        <WrapPanel x:Name="TagChipsPanel" Margin="0,8,0,0" Visibility="Collapsed"/>
                     </StackPanel>
                 </Border>
 
