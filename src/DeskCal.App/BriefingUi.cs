@@ -66,16 +66,8 @@ internal static class BriefingWindow
             dateText.Text = current.Header;
             polishedBox.Visibility = Visibility.Collapsed;
             lines.Children.Clear();
-            foreach (var l in current.Lines())
-            {
-                bool isWarn = l.StartsWith("⚠", StringComparison.Ordinal);
-                lines.Children.Add(new TextBlock
-                {
-                    Text = (isWarn ? "" : "• ") + l, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 7), FontSize = 13.5,
-                    Foreground = isWarn ? ModernUi.WarnBrush : ModernUi.InkBrush,
-                    FontWeight = isWarn ? FontWeights.SemiBold : FontWeights.Normal,
-                });
-            }
+            foreach (var section in Sections(current))
+                lines.Children.Add(section);
             status.Text = "";
         }
 
@@ -121,7 +113,7 @@ internal static class BriefingWindow
         {
             Children =
             {
-                ModernUi.FieldLabel("원본 (달력에서 읽은 그대로)", new Thickness(0, 0, 0, 8)),
+                ModernUi.FieldLabel("원본 (달력에서 읽은 그대로)", new Thickness(0, 0, 0, 12)),
                 lines,
             }
         }, new Thickness(16, 14, 16, 10));
@@ -175,4 +167,107 @@ internal static class BriefingWindow
         RefreshReview();
         return win;
     }
+
+    // ---- the day as sections (one row per event / to-do) instead of long " · "-joined lines
+
+    private const double TimeColumn = 96;
+
+    internal static IEnumerable<UIElement> Sections(Briefing b)
+    {
+        var list = new List<UIElement>();
+        string day = b.IsToday ? "오늘" : $"{b.Day.Month}월 {b.Day.Day}일";
+
+        // events
+        List<UIElement> evRows = b.Events.Count == 0
+            ? [Note($"{day}은 일정이 없습니다.")]
+            : [.. b.Events.Select(e => e.Time == "종일"
+                ? Row(Lead("종일", ModernUi.MutedBrush, FontWeights.Normal), Body(e.Title))
+                : Row(Lead(e.Time, ModernUi.AccentBrush, FontWeights.SemiBold), Body(e.Title)))];
+        list.Add(Section("📅", "일정", b.Events.Count > 0 ? $"{b.Events.Count}건" : null, evRows, list.Count == 0));
+
+        // to-dos: open ones first, done ones greyed out underneath
+        if (b.Items.Count > 0)
+        {
+            int done = b.Items.Count(i => i.Done);
+            var rows = b.Items.Where(i => !i.Done).Select(i => Row(Lead("☐", ModernUi.MutedBrush, FontWeights.Normal, narrow: true), Body(i.Content)))
+                .Concat(b.Items.Where(i => i.Done).Select(i => Row(Lead("✓", ModernUi.SuccessBrush, FontWeights.Bold, narrow: true), Body(i.Content, done: true))))
+                .ToList();
+            list.Add(Section("✅", "할 일", $"완료 {done}/{b.Items.Count}", rows, list.Count == 0));
+        }
+
+        if (b.Unfinished.Count > 0)
+            list.Add(Section("↩", $"{(b.IsToday ? "어제" : "전날")} 끝내지 못한 할 일", $"{b.Unfinished.Count}개",
+                b.Unfinished.Select(u => Row(Lead("•", ModernUi.WarnBrush, FontWeights.Bold, narrow: true), Body(u))).ToList(), list.Count == 0));
+
+        if (b.BestFree is { } f)
+            list.Add(Section("⏳", "가장 긴 빈 시간", null,
+                [Row(Lead($"{f.Start}~{f.End}", ModernUi.SuccessBrush, FontWeights.SemiBold), Body(Duration(f.Minutes), muted: true))], list.Count == 0));
+
+        if (b.Countdowns.Count > 0)
+            list.Add(Section("🎯", "다가오는 디데이", null,
+                b.Countdowns.Select(c => Row(Lead(c.Label, ModernUi.AccentBrush, FontWeights.Bold), Body(c.Title))).ToList(), list.Count == 0));
+
+        if (b.Clashes.Count > 0)
+            list.Add(new Border
+            {
+                Background = ModernUi.WarnSoftBrush, CornerRadius = new CornerRadius(8), Padding = new Thickness(10, 8, 10, 4), Margin = new Thickness(0, 12, 0, 0),
+                Child = new StackPanel
+                {
+                    Children = { new ItemsControl { ItemsSource = b.Clashes.Select(c => new TextBlock
+                    {
+                        Text = "⚠ " + c, TextWrapping = TextWrapping.Wrap, FontSize = 13, Foreground = ModernUi.WarnBrush, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 4),
+                    }).ToList() } },
+                },
+            });
+        return list;
+    }
+
+    private static UIElement Section(string icon, string title, string? badge, IReadOnlyList<UIElement> rows, bool first)
+    {
+        var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+        head.Children.Add(new TextBlock { Text = icon, FontSize = 13, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+        head.Children.Add(new TextBlock { Text = title, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush, VerticalAlignment = VerticalAlignment.Center });
+        if (badge is not null)
+        {
+            var pill = ModernUi.Pill(badge, ModernUi.AccentBrush, ModernUi.AccentSoftBrush, ModernUi.AccentBorderBrush);
+            pill.Margin = new Thickness(8, 0, 0, 0);
+            pill.VerticalAlignment = VerticalAlignment.Center;
+            head.Children.Add(pill);
+        }
+        var body = new StackPanel { Margin = new Thickness(2, 0, 0, 0) };
+        foreach (var r in rows) body.Children.Add(r);
+        return new Border
+        {
+            BorderBrush = ModernUi.LineBrush, BorderThickness = new Thickness(0, first ? 0 : 1, 0, 0),
+            Padding = new Thickness(0, first ? 0 : 10, 0, 6),
+            Child = new StackPanel { Children = { head, body } },
+        };
+    }
+
+    private static Grid Row(TextBlock lead, TextBlock body)
+    {
+        var g = new Grid { Margin = new Thickness(0, 2, 0, 4) };
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        Grid.SetColumn(body, 1);
+        g.Children.Add(lead); g.Children.Add(body);
+        return g;
+    }
+
+    private static TextBlock Lead(string text, Brush fg, FontWeight weight, bool narrow = false) => new()
+    {
+        Text = text, Foreground = fg, FontWeight = weight, FontSize = 13, Width = narrow ? 22 : TimeColumn,
+        FontFamily = narrow ? new FontFamily("Segoe UI Symbol") : new FontFamily("Segoe UI, Malgun Gothic"),
+    };
+
+    private static TextBlock Body(string text, bool done = false, bool muted = false) => new()
+    {
+        Text = text, TextWrapping = TextWrapping.Wrap, FontSize = 13.5,
+        Foreground = done || muted ? ModernUi.MutedBrush : ModernUi.InkBrush,
+        TextDecorations = done ? TextDecorations.Strikethrough : null,
+    };
+
+    private static string Duration(int m) => m % 60 == 0 ? $"{m / 60}시간" : m < 60 ? $"{m}분" : $"{m / 60}시간 {m % 60}분";
+
+    private static TextBlock Note(string text) => new() { Text = text, Foreground = ModernUi.MutedBrush, FontSize = 13, Margin = new Thickness(0, 2, 0, 4) };
 }
