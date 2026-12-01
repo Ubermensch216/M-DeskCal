@@ -226,6 +226,17 @@ internal static class CalendarChatWindow
         int historyIdx = -1;
         string draftBeforeHistory = "";
         bool fromImage = false;
+        Action? shortcutAdd = null;
+        Action? shortcutEdit = null;
+        Action? clearShortcutBadges = null;
+
+        void SetActiveCardShortcuts(Action? addAction, Action? editAction, Action? clearBadges)
+        {
+            clearShortcutBadges?.Invoke();
+            shortcutAdd = addAction;
+            shortcutEdit = editAction;
+            clearShortcutBadges = clearBadges;
+        }
 
         int ActiveFilterCount()
         {
@@ -654,8 +665,9 @@ internal static class CalendarChatWindow
             var statusNote = new TextBlock { FontSize = 11.5, Foreground = ModernUi.SuccessBrush, Margin = new Thickness(0, 8, 0, 0), Visibility = Visibility.Collapsed };
 
             Button addBtn = null!;
-            addBtn = MakeIconActionBtn(ModernUi.Icons.Plus, "캘린더에 추가", Brushes.White, ModernUi.AccentBrush, ModernUi.AccentHoverBrush, Brushes.Transparent, (_, _) =>
+            void AddToCalendar()
             {
+                if (!addBtn.IsEnabled) return;
                 var res = host.Batch.Apply([p]);
                 if (res.Failed.Count > 0)
                 {
@@ -670,13 +682,32 @@ internal static class CalendarChatWindow
                 addBtn.IsEnabled = false;
                 addBtn.Opacity = 0.65;
                 SetIconActionLabel(addBtn, ModernUi.Icons.Check, "추가됨", Brushes.White);
+                addBtn.ToolTip = "이미 캘린더에 추가되었습니다";
                 statusNote.Foreground = ModernUi.SuccessBrush;
                 statusNote.Text = $"{targetDate:yyyy-MM-dd} 날짜에 등록했습니다.";
                 statusNote.Visibility = Visibility.Visible;
-            });
+            }
+            addBtn = MakeIconActionBtn(ModernUi.Icons.Plus, "캘린더에 추가 (Alt+C)", Brushes.White, ModernUi.AccentBrush, ModernUi.AccentHoverBrush, Brushes.Transparent, (_, _) => AddToCalendar());
+            addBtn.ToolTip = "캘린더에 추가 (Alt+C)";
             addBtn.Margin = new Thickness(0, 0, 8, 0);
 
-            var editBtn = MakeIconActionBtn(ModernUi.Icons.Edit, "편집기", ModernUi.InkBrush, ModernUi.CardBrush, ModernUi.HoverBrush, ModernUi.InputBorderBrush, (_, _) => host.OpenEditor(targetDate));
+            void OpenInEditor() => host.OpenEditor(targetDate);
+            var editBtn = MakeIconActionBtn(ModernUi.Icons.Edit, "편집기 (Alt+E)", ModernUi.InkBrush, ModernUi.CardBrush, ModernUi.HoverBrush, ModernUi.InputBorderBrush, (_, _) => OpenInEditor());
+            editBtn.ToolTip = "일정 편집기 열기 (Alt+E)";
+
+            SetActiveCardShortcuts(
+                AddToCalendar,
+                OpenInEditor,
+                () =>
+                {
+                    if (addBtn.IsEnabled)
+                    {
+                        SetIconActionLabel(addBtn, ModernUi.Icons.Plus, "캘린더에 추가", Brushes.White);
+                        addBtn.ToolTip = "캘린더에 추가";
+                    }
+                    SetIconActionLabel(editBtn, ModernUi.Icons.Edit, "편집기", ModernUi.InkBrush);
+                    editBtn.ToolTip = "일정 편집기 열기";
+                });
 
             var actions = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 11, 0, 0) };
             actions.Children.Add(addBtn);
@@ -854,8 +885,9 @@ internal static class CalendarChatWindow
                 Refresh();
             }
 
-            addBtn = MakeIconActionBtn(ModernUi.Icons.Plus, "선택한 항목 등록", Brushes.White, ModernUi.AccentBrush, ModernUi.AccentHoverBrush, Brushes.Transparent, (_, _) =>
+            void ApplySelected()
             {
+                if (!addBtn.IsEnabled) return;
                 var picked = views.Where(v => v.Check.IsChecked == true && v.Check.IsEnabled && v.Row().Proposal is not null).ToList();
                 if (picked.Count == 0) return;
                 var result = host.Batch.Apply(picked.Select(v => v.Row().Proposal!).ToList());
@@ -870,7 +902,8 @@ internal static class CalendarChatWindow
                 UpdateUndo();
                 UpdateCount();
                 if (picked.Select(v => AiText.DateOf(v.Row().Proposal!)).Where(d => d is not null).Min() is { } firstDay) host.GoTo(firstDay);
-            });
+            }
+            addBtn = MakeIconActionBtn(ModernUi.Icons.Plus, "선택한 항목 등록", Brushes.White, ModernUi.AccentBrush, ModernUi.AccentHoverBrush, Brushes.Transparent, (_, _) => ApplySelected());
 
             if (found.Count > 0)
             {
@@ -879,6 +912,8 @@ internal static class CalendarChatWindow
                 stack.Children.Add(actions);
                 stack.Children.Add(statusNote);
                 UpdateCount();
+                addBtn.ToolTip = "선택한 항목을 캘린더에 등록 (Alt+C)";
+                SetActiveCardShortcuts(ApplySelected, null, () => addBtn.ToolTip = "선택한 항목을 캘린더에 등록");
             }
 
             if (skipped.Count > 0)
@@ -1535,6 +1570,7 @@ internal static class CalendarChatWindow
         clearBtn.Click += (_, _) =>
         {
             cts?.Cancel();
+            SetActiveCardShortcuts(null, null, null);
             messages.Children.Clear();
             AddWelcome(messages, host.Service.AiAvailable, p => SendPrompt(p));
             feed.ScrollToEnd();
@@ -1615,9 +1651,31 @@ internal static class CalendarChatWindow
         };
         win.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key != Key.Escape) return;
-            e.Handled = true;
-            if (busy) cts?.Cancel(); else win.Close();
+            if (e.Key == Key.Escape)
+            {
+                e.Handled = true;
+                if (busy) cts?.Cancel(); else win.Close();
+                return;
+            }
+            if (Keyboard.Modifiers == ModifierKeys.Alt)
+            {
+                var key = e.Key switch
+                {
+                    Key.System => e.SystemKey,
+                    Key.ImeProcessed => e.ImeProcessedKey,
+                    _ => e.Key,
+                };
+                if (key == Key.C && shortcutAdd is not null)
+                {
+                    e.Handled = true;
+                    shortcutAdd();
+                }
+                else if (key == Key.E && shortcutEdit is not null)
+                {
+                    e.Handled = true;
+                    shortcutEdit();
+                }
+            }
         };
         win.Closed += (_, _) => cts?.Cancel();
 
