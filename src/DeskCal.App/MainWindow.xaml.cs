@@ -1653,24 +1653,36 @@ public partial class MainWindow : Window
             mainCol = tb;
         }
 
+        Border? leadingChip = !masked && primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Chip
+            ? CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), text, font, done ? 0.5 : 1.0)
+            : null;
+
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Chip)
-            marks.Children.Add(CellTagChip(primaryTag, Math.Max(8.5, size - 2)));
         if (occ.Event.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
             marks.Children.Add(new TextBlock { Text = dday, Foreground = text, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
         if (_settings.ShowReminderMark && _eventsWithReminder.Contains(occ.Event.Id))
             marks.Children.Add(ReminderMark(text, size));
 
         UIElement child;
-        if (marks.Children.Count > 0)
+        if (leadingChip is not null || marks.Children.Count > 0)
         {
             var g = new Grid();
+            int col = 0;
+            if (leadingChip is not null)
+            {
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(leadingChip, col++);
+                g.Children.Add(leadingChip);
+            }
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            Grid.SetColumn(mainCol, 0);
-            Grid.SetColumn(marks, 1);
+            Grid.SetColumn(mainCol, col++);
             g.Children.Add(mainCol);
-            g.Children.Add(marks);
+            if (marks.Children.Count > 0)
+            {
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                Grid.SetColumn(marks, col);
+                g.Children.Add(marks);
+            }
             child = g;
         }
         else
@@ -1695,22 +1707,29 @@ public partial class MainWindow : Window
     internal void NewEvent(DateOnly date) => RunEventEditor(null, date);
     private void EditEvent(EventOccurrence occ) => RunEventEditor(occ.Event.Id, occ.Date);
 
-    private static Border CellTagChip(Tag tag, double fontSize)
+    private static Border CellTagChip(Tag tag, double fontSize, WpfBrush baseText, FontFamily font, double opacity = 1.0)
     {
         var c = UiColors.Parse(tag.Color, Colors.LightSkyBlue);
+        var tc = (baseText as SolidColorBrush)?.Color ?? Colors.White;
+        // Blend softly toward the board's text colour so the chip reads clearly without overpowering the title.
+        var fg = Color.FromRgb(
+            (byte)((c.R * 35 + tc.R * 65) / 100),
+            (byte)((c.G * 35 + tc.G * 65) / 100),
+            (byte)((c.B * 35 + tc.B * 65) / 100));
         return new Border
         {
-            Background = new SolidColorBrush(WithAlpha(c, 0x44)),
-            BorderBrush = new SolidColorBrush(WithAlpha(c, 0xAA)),
+            Background = new SolidColorBrush(WithAlpha(c, 0x1C)),
+            BorderBrush = new SolidColorBrush(WithAlpha(c, 0x42)),
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(4, 0, 4, 0),
-            Margin = new Thickness(4, 0, 0, 0),
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(3.5, 0, 3.5, 0),
+            Margin = new Thickness(0, 0, 4, 0),
             VerticalAlignment = VerticalAlignment.Center,
+            Opacity = opacity,
             Child = new TextBlock
             {
-                Text = "#" + tag.Name, Foreground = Brushes.White, FontSize = fontSize,
-                FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center,
+                Text = "#" + tag.Name, Foreground = new SolidColorBrush(fg), FontFamily = font, FontSize = fontSize,
+                Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center,
             },
         };
     }
@@ -1793,6 +1812,7 @@ public partial class MainWindow : Window
             Background = item.BgColor is { } bgHex ? new SolidColorBrush(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x66)) : Brushes.Transparent,
         };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -1863,10 +1883,17 @@ public partial class MainWindow : Window
         {
             textCol = t;
         }
-        Grid.SetColumn(textCol, 1);
+        if (primaryTag is not null && !masked && s.TagDisplay == TagCellDisplay.Chip)
+        {
+            var chip = CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), defaultText, font, item.Done ? 0.45 : 1.0);
+            Grid.SetColumn(chip, 1);
+            row.Children.Add(chip);
+        }
+
+        Grid.SetColumn(textCol, 2);
         row.Children.Add(textCol);
 
-        // small marks at the right end of the line: journal rating/value, tag chip, D-day label, reminder bell
+        // small marks at the right end of the line: journal rating/value, D-day label, reminder bell
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (item.IsJournal && !masked && (item.Rating is >= 1 and <= 5 || item.MetricValue.HasValue))
         {
@@ -1875,15 +1902,13 @@ public partial class MainWindow : Window
             if (item.MetricValue is { } mv) jParts.Add($"{mv:0.#}{primaryTag?.Journal?.Unit ?? ""}");
             marks.Children.Add(new TextBlock { Text = string.Join(" ", jParts), Foreground = fg, Opacity = 0.8, FontFamily = font, FontSize = Math.Max(8.5, size - 2), Margin = new Thickness(4, 0, 0, 0) });
         }
-        if (primaryTag is not null && !masked && s.TagDisplay == TagCellDisplay.Chip)
-            marks.Children.Add(CellTagChip(primaryTag, Math.Max(8.5, size - 2)));
         if (item.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
             marks.Children.Add(new TextBlock { Text = dday, Foreground = fg, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
         if (s.ShowReminderMark && _itemsWithReminder.Contains(item.Id))
             marks.Children.Add(ReminderMark(fg, size));
         if (marks.Children.Count > 0)
         {
-            Grid.SetColumn(marks, 2);
+            Grid.SetColumn(marks, 3);
             row.Children.Add(marks);
         }
 
