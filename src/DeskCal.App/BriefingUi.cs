@@ -604,7 +604,8 @@ internal static class BriefingWindow
                 Text = report.Range.Kind == PeriodKind.Year ? "연간 활동 히트맵" : "달력 활동 히트맵",
                 FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush, Margin = new Thickness(0, 0, 0, 8),
             });
-            heatPanel.Children.Add(Charts.CalendarHeatmap(report.Range, cur.DailyHeat, d => host.GoTo(d)));
+            string? heatColor = filterTagId is null ? null : host.ListTags?.Invoke().FirstOrDefault(t => t.Id == filterTagId)?.Color;
+            heatPanel.Children.Add(Charts.CalendarHeatmap(report.Range, cur.DailyHeat, d => host.GoTo(d), heatColor));
             bodyStack.Children.Add(ModernUi.Card(heatPanel, new Thickness(14, 12, 14, 12), new Thickness(0, 0, 0, 10)));
 
             // Section D + F: Rhythm & To-Do Execution

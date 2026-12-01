@@ -69,6 +69,7 @@ internal static class ModernUi
         public const string Moon = "M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z";
         public const string Flag = "M4 22V4M4 4h12l-2 4 2 4H4";
         public const string Hash = "M4 9h16M4 15h16M10 3L8 21M16 3l-2 18";
+        public const string Numbers123 = "M2 9.5L4.5 7V17M8.5 7H12A1.5 1.5 0 0 1 13.5 8.5V10.5A1.5 1.5 0 0 1 12 12H10A1.5 1.5 0 0 0 8.5 13.5V17H13.5M17 7H20.5A1.5 1.5 0 0 1 22 8.5V10.5A1.5 1.5 0 0 1 20.5 12H18.5M20.5 12A1.5 1.5 0 0 1 22 13.5V15.5A1.5 1.5 0 0 1 20.5 17H17";
         public const string CheckSquare = "M9 11l3 3L22 4M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11";
         public const string Droplet = "M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z";
 

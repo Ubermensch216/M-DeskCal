@@ -49,6 +49,9 @@ public partial class App : System.Windows.Application
     private SyncCoordinator? _sync;
     private System.Windows.Threading.DispatcherTimer? _syncTimer, _mcpTimer, _gitTimer;
     private GitSyncCoordinator? _gitSync;
+    private DateTime _lastResumeUtc;
+    private bool _gitPendingNetworkRetry;
+    private bool _systemNetworkHooksAttached;
     private McpAccess? _mcpAccess;
     private McpRepository? _mcpRepo;
     private McpChanges? _mcpChanges;
@@ -584,6 +587,7 @@ public partial class App : System.Windows.Application
         _gitSync!.StateChanged += UpdateHeaderSyncRunning;
         _gitSync.Finished += (report, error) =>
         {
+            _gitPendingNetworkRetry = error is not null && _gitSync.LastErrorWasNetwork;
             if (report?.HolidaysChanged == true) ApplyHolidaysFile();
             if (report?.ChangedLocal == true) AfterImport();
             if (!_headerSyncActive) _board?.SetSyncResult(BuildGitBadge(report, error));
@@ -593,12 +597,33 @@ public partial class App : System.Windows.Application
         _gitTimer.Tick += async (_, _) =>
         {
             int minutes = _gitSync.Config.IntervalMinutes;
-            _gitTimer.Interval = TimeSpan.FromMinutes(minutes > 0 ? minutes : 5);   // when off, only look again for a changed setting
-            if (minutes <= 0 || !_gitSync.Configured || _gitSync.Running || (_board?.ContentHidden ?? false)) return;
+            if (minutes <= 0 || !_gitSync.Configured || _gitSync.Running || (_board?.ContentHidden ?? false))
+            {
+                _gitTimer.Interval = TimeSpan.FromMinutes(minutes > 0 ? minutes : 5);   // when off, only look again for a changed setting
+                return;
+            }
+            // Right after waking from sleep (or while offline), defer briefly so Wi-Fi & DNS finish reconnecting before git runs
+            var sinceResume = DateTime.UtcNow - _lastResumeUtc;
+            if (sinceResume < TimeSpan.FromSeconds(20))
+            {
+                _gitTimer.Interval = TimeSpan.FromSeconds(Math.Ceiling(20 - sinceResume.TotalSeconds) + 1);
+                return;
+            }
+            if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
+            {
+                _gitPendingNetworkRetry = true;
+                _gitTimer.Interval = TimeSpan.FromMinutes(minutes);
+                return;
+            }
+            _gitTimer.Interval = TimeSpan.FromMinutes(minutes);
             _gitUserVisible = false;
             await _gitSync.RunAsync(userInitiated: false);
         };
         _gitTimer.Start();
+
+        Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
+        _systemNetworkHooksAttached = true;
 
         // AI requests: tell the user when new ones arrive (without saying what they are: the calendar may be locked)
         _mcpTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
@@ -1020,7 +1045,7 @@ public partial class App : System.Windows.Application
 
         menu.Items.Add(Toggle("음력 표시", ModernUi.Icons.Moon, s.ShowLunar, x => x with { ShowLunar = !x.ShowLunar }));
         menu.Items.Add(Toggle("공휴일 표시", ModernUi.Icons.Flag, s.ShowHolidays, x => x with { ShowHolidays = !x.ShowHolidays }));
-        menu.Items.Add(Toggle("주 번호 표시", ModernUi.Icons.Hash, s.ShowWeekNumbers, x => x with { ShowWeekNumbers = !x.ShowWeekNumbers }));
+        menu.Items.Add(Toggle("주 번호 표시", ModernUi.Icons.Numbers123, s.ShowWeekNumbers, x => x with { ShowWeekNumbers = !x.ShowWeekNumbers }));
         menu.Items.Add(Toggle("완료한 항목 표시", ModernUi.Icons.CheckSquare, s.ShowCompleted, x => x with { ShowCompleted = !x.ShowCompleted }));
 
         // Topic filter submenu
@@ -1173,8 +1198,40 @@ public partial class App : System.Windows.Application
         return menu;
     }
 
+    private void OnPowerModeChanged(object? sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+    {
+        if (e.Mode != Microsoft.Win32.PowerModes.Resume) return;
+        _lastResumeUtc = DateTime.UtcNow;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_gitSync is null || _gitTimer is null || !_gitSync.Configured || _gitSync.Config.IntervalMinutes <= 0) return;
+            // Give Wi-Fi & DNS 20 seconds to settle after sleep, then sync once cleanly
+            _gitTimer.Stop();
+            _gitTimer.Interval = TimeSpan.FromSeconds(21);
+            _gitTimer.Start();
+        });
+    }
+
+    private void OnNetworkAvailabilityChanged(object? sender, System.Net.NetworkInformation.NetworkAvailabilityEventArgs e)
+    {
+        if (!e.IsAvailable) return;
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (!_gitPendingNetworkRetry || _gitSync is null || _gitTimer is null || !_gitSync.Configured || _gitSync.Running) return;
+            _gitTimer.Stop();
+            _gitTimer.Interval = TimeSpan.FromSeconds(5);
+            _gitTimer.Start();
+        });
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        if (_systemNetworkHooksAttached)
+        {
+            Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
+            _systemNetworkHooksAttached = false;
+        }
         _trayTimer?.Stop();
         _syncTimer?.Stop();
         _gitTimer?.Stop();

@@ -135,7 +135,10 @@ internal static class TagDetailWindow
         }
 
         var win = new Window();
-        ModernUi.ConfigureWindow(win, "주제 모아보기 · 일지", 860, 700);
+        var wa = SystemParameters.WorkArea;
+        double initW = Math.Min(900, Math.Max(680, wa.Width - 48));
+        double initH = Math.Min(740, Math.Max(540, wa.Height - 48));
+        ModernUi.ConfigureWindow(win, "주제 모아보기 · 일지", initW, initH);
         win.ResizeMode = ResizeMode.CanResize;
         win.MinWidth = 640;
         win.MinHeight = 520;
@@ -214,7 +217,7 @@ internal static class TagDetailWindow
                 int lvl = sc == 0 ? 0 : sc <= 1 ? 1 : sc <= 3 ? 2 : sc <= 5 ? 3 : 4;
                 dayHeat[g.Key] = new DayHeat(g.Key, ev, 0, tt, td, j, lvl);
             }
-            heatmapHost.Content = Charts.CalendarHeatmap(yearRange, dayHeat, d => goTo(d));
+            heatmapHost.Content = Charts.CalendarHeatmap(yearRange, dayHeat, d => goTo(d), tag.Color);
 
             var (curStreak, longStreak) = PeriodStatsCalculator.ComputeStreaks(all.Select(x => x.Day), today);
             var ratings = all.Where(x => x.Rating is >= 1 and <= 5).Select(x => x.Rating!.Value).ToList();

@@ -32,6 +32,9 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
 
     public bool Running { get; private set; }
 
+    /// <summary>True when the most recent sync attempt failed due to a transient network/DNS outage.</summary>
+    public bool LastErrorWasNetwork { get; private set; }
+
     /// <summary>Live status while <see cref="Running"/> is true (including automatic Git installation progress).</summary>
     public string? ProgressStatus { get; private set; }
 
@@ -68,7 +71,7 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
         Running = true;
         ProgressStatus = DefaultRunningStatus;
         StateChanged?.Invoke();
-        GitSyncReport? report = null; string? error = null;
+        GitSyncReport? report = null; string? error = null; bool networkError = false;
         try
         {
             var options = new GitSyncOptions(cfg.Url, cfg.Folder, WorkDir, Path.Combine(dataDir, "git-sync", "base.json"), Path.Combine(dataDir, "backup"));
@@ -107,10 +110,10 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
                 return await engine.RunAsync(options, cts.Token).ConfigureAwait(false);
             });
         }
-        catch (GitException ex) { error = ex.Message; AppLog.Write("git sync: " + ex.Message + (ex.Detail is { } d ? "\n" + d : "")); }
-        catch (OperationCanceledException) { error = "동기화가 너무 오래 걸려 중단했습니다."; }
+        catch (GitException ex) { error = ex.Message; networkError = ex.IsTransientNetwork; AppLog.Write("git sync: " + ex.Message + (ex.Detail is { } d ? "\n" + d : "")); }
+        catch (OperationCanceledException) { error = "동기화가 너무 오래 걸려 중단했습니다."; networkError = true; }
         catch (Exception ex) { error = "동기화 중 예상하지 못한 오류: " + ex.Message; AppLog.Write("git sync: " + ex); }
-        finally { Running = false; ProgressStatus = null; }
+        finally { Running = false; ProgressStatus = null; LastErrorWasNetwork = error is not null && networkError; }
 
         string stamp = DateTime.Now.ToString("M월 d일 HH:mm", System.Globalization.CultureInfo.GetCultureInfo("ko-KR"));
         string text = error is null ? $"{stamp} 성공 - {report!.Summary()}" + (report.Warnings.Count > 0 ? "\n" + string.Join("\n", report.Warnings.Take(3)) : "")

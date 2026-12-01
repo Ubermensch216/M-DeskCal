@@ -45,10 +45,12 @@ public sealed record GitSyncReport(
 /// the whole round is repeated on top of their commit. Only the calendar folder is checked out and committed; the rest of the
 /// repository is never touched.
 /// </summary>
-public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, GitCli git)
+public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, GitCli git, Func<TimeSpan, CancellationToken, Task>? delay = null)
 {
     private const int FormatVersion = 1;
     private const int Attempts = 3;
+    private static readonly TimeSpan[] NetworkRetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
+    private readonly Func<TimeSpan, CancellationToken, Task> _delay = delay ?? Task.Delay;
     private static readonly Regex SafeId = new("^[A-Za-z0-9_-]{1,80}$", RegexOptions.Compiled);
     private static readonly Regex SafeFolder = new(@"^[^\\/:*?""<>|.\s][^\\/:*?""<>|]{0,79}$", RegexOptions.Compiled);
 
@@ -60,12 +62,37 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
 
     public static bool IsValidFolder(string folder) => SafeFolder.IsMatch(folder) && !folder.EndsWith('.') && !folder.EndsWith(' ');
 
+    public static bool IsTransientNetworkError(string text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        return ContainsAny(text,
+            "Could not resolve host", "unable to look up", "Temporary failure in name resolution", "getaddrinfo",
+            "Could not connect to server", "Failed to connect", "Connection timed out", "Operation timed out",
+            "Connection was reset", "Connection reset by peer", "Recv failure", "Send failure",
+            "SSL_ERROR_SYSCALL", "OpenSSL SSL_read", "OpenSSL SSL_connect", "schannel:",
+            "HTTP/2 stream", "framing layer", "early EOF", "RPC failed",
+            "curl 6", "curl 7", "curl 28", "curl 35", "curl 52", "curl 56", "curl 92",
+            "returned error: 500", "returned error: 502", "returned error: 503", "returned error: 504", "returned error: 429",
+            "network is unreachable", "no route to host", "The remote end hung up unexpectedly");
+    }
+
+    private static bool IsHttp2Error(string text) =>
+        ContainsAny(text, "HTTP/2", "curl 92", "framing layer");
+
+    private static bool ContainsAny(string text, params string[] needles)
+    {
+        foreach (var n in needles)
+            if (text.Contains(n, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     public async Task<GitSyncReport> RunAsync(GitSyncOptions o, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(o.RepoUrl)) throw new GitException("저장소 주소를 입력하세요.");
         if (!IsValidUrl(o.RepoUrl)) throw new GitException("저장소 주소 형식이 올바르지 않습니다. https://… 또는 git@…:… 형태로 입력하세요.");
         if (!IsValidFolder(o.Folder)) throw new GitException("폴더 이름에는 / \\ : * ? \" < > | 를 쓸 수 없고 . 으로 시작할 수 없습니다.");
 
+        CleanStaleLocks(o.WorkDir);
         await EnsureCloneAsync(o, ct).ConfigureAwait(false);
         for (int attempt = 1; ; attempt++)
         {
@@ -74,13 +101,16 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
             var (report, push) = Merge(o, branch);
             if (push is null) return report;
 
-            var r = await git.RunAsync(o.WorkDir, ["push", "--porcelain", "origin", "HEAD:refs/heads/" + branch], ct).ConfigureAwait(false);
+            var r = await RunNetworkAsync(o.WorkDir, ["push", "--porcelain", "origin", "HEAD:refs/heads/" + branch], ct).ConfigureAwait(false);
             if (r.Ok) { push(); return report with { Pushed = true }; }
             bool overtaken = r.Both.Contains("rejected", StringComparison.OrdinalIgnoreCase) || r.Both.Contains("fetch first", StringComparison.OrdinalIgnoreCase)
                              || r.Both.Contains("non-fast-forward", StringComparison.OrdinalIgnoreCase);
             if (!overtaken || attempt >= Attempts)
+            {
+                bool net = !overtaken && IsTransientNetworkError(r.Both);
                 throw new GitException(overtaken ? "다른 컴퓨터가 계속 먼저 올려서 이번에는 올리지 못했습니다. 잠시 뒤 다시 시도하세요."
-                                                 : "저장소에 올리지 못했습니다: " + Short(r.Err), r.Both);
+                                                 : "저장소에 올리지 못했습니다: " + Short(r.Err) + Hint(r.Both), r.Both, isTransientNetwork: net);
+            }
             // somebody pushed in between: start over on top of their commit (what we already took from them is now unchanged here)
         }
     }
@@ -95,22 +125,23 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
             if (url.Ok && url.Out.Trim() == o.RepoUrl) return;
             if (url.Ok) { await git.OkAsync(o.WorkDir, "저장소 주소를 바꾸지 못했습니다", ct, "remote", "set-url", "origin", o.RepoUrl).ConfigureAwait(false); return; }
         }
-        if (Directory.Exists(o.WorkDir)) DeleteTree(o.WorkDir);        // our own folder, in a broken state: start again
         string parent = Path.GetDirectoryName(Path.GetFullPath(o.WorkDir))!;
         Directory.CreateDirectory(parent);
-        var r = await git.RunAsync(parent, ["clone", "--filter=blob:none", "--no-checkout", "--origin", "origin", "--", o.RepoUrl, o.WorkDir], ct, TimeSpan.FromMinutes(10)).ConfigureAwait(false);
+        var r = await RunNetworkAsync(parent, ["clone", "--filter=blob:none", "--no-checkout", "--origin", "origin", "--", o.RepoUrl, o.WorkDir], ct,
+            timeout: TimeSpan.FromMinutes(10),
+            beforeAttempt: () => { if (Directory.Exists(o.WorkDir)) DeleteTree(o.WorkDir); }).ConfigureAwait(false);
         if (!r.Ok)
         {
             if (Directory.Exists(o.WorkDir)) DeleteTree(o.WorkDir);
-            throw new GitException("저장소를 받아오지 못했습니다: " + Short(r.Err) + Hint(r.Err), r.Both);
+            throw new GitException("저장소를 받아오지 못했습니다: " + Short(r.Err) + Hint(r.Both), r.Both, isTransientNetwork: IsTransientNetworkError(r.Both));
         }
     }
 
     /// <summary>Fetch and put the checkout exactly on the remote branch (discarding anything a failed earlier round left behind). Returns the branch.</summary>
     private async Task<string> PrepareAsync(GitSyncOptions o, CancellationToken ct)
     {
-        var fetch = await git.RunAsync(o.WorkDir, ["fetch", "--prune", "origin"], ct).ConfigureAwait(false);
-        if (!fetch.Ok) throw new GitException("저장소에서 받아오지 못했습니다: " + Short(fetch.Err) + Hint(fetch.Err), fetch.Both);
+        var fetch = await RunNetworkAsync(o.WorkDir, ["fetch", "--prune", "origin"], ct).ConfigureAwait(false);
+        if (!fetch.Ok) throw new GitException("저장소에서 받아오지 못했습니다: " + Short(fetch.Err) + Hint(fetch.Both), fetch.Both, isTransientNetwork: IsTransientNetworkError(fetch.Both));
 
         var head = await git.RunAsync(o.WorkDir, ["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], ct).ConfigureAwait(false);
         string branch = head.Ok && head.Out.Trim().StartsWith("origin/", StringComparison.Ordinal) ? head.Out.Trim()["origin/".Length..] : "main";
@@ -119,13 +150,64 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
         bool remoteHas = (await git.RunAsync(o.WorkDir, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/" + branch], ct).ConfigureAwait(false)).Ok;
         bool anyHead = (await git.RunAsync(o.WorkDir, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/HEAD"], ct).ConfigureAwait(false)).Ok;
         if (remoteHas)
-            await git.OkAsync(o.WorkDir, "저장소 내용을 꺼내지 못했습니다", ct, "checkout", "--force", "-B", branch, "refs/remotes/origin/" + branch).ConfigureAwait(false);
+        {
+            // partial clone (--filter=blob:none) downloads missing blobs during checkout, so retry transient network failures here too
+            var co = await RunNetworkAsync(o.WorkDir, ["checkout", "--force", "-B", branch, "refs/remotes/origin/" + branch], ct).ConfigureAwait(false);
+            if (!co.Ok) throw new GitException("저장소 내용을 꺼내지 못했습니다: " + Short(co.Err) + Hint(co.Both), co.Both, isTransientNetwork: IsTransientNetworkError(co.Both));
+        }
         else if (anyHead)       // a new branch: start it from the repository's default branch
-            await git.OkAsync(o.WorkDir, "새 브랜치를 만들지 못했습니다", ct, "checkout", "--force", "-B", branch, "refs/remotes/origin/HEAD").ConfigureAwait(false);
+        {
+            var co = await RunNetworkAsync(o.WorkDir, ["checkout", "--force", "-B", branch, "refs/remotes/origin/HEAD"], ct).ConfigureAwait(false);
+            if (!co.Ok) throw new GitException("새 브랜치를 만들지 못했습니다: " + Short(co.Err) + Hint(co.Both), co.Both, isTransientNetwork: IsTransientNetworkError(co.Both));
+        }
         else                    // an empty repository: the first commit starts the branch
             await git.OkAsync(o.WorkDir, "빈 저장소를 준비하지 못했습니다", ct, "symbolic-ref", "HEAD", "refs/heads/" + branch).ConfigureAwait(false);
         await git.RunAsync(o.WorkDir, ["clean", "-fdx", "-q", "--", o.Folder], ct).ConfigureAwait(false);
         return branch;
+    }
+
+    private async Task<GitResult> RunNetworkAsync(string workDir, IReadOnlyList<string> args, CancellationToken ct,
+        TimeSpan? timeout = null, Action? beforeAttempt = null)
+    {
+        bool forceHttp11 = false;
+        for (int attempt = 0; ; attempt++)
+        {
+            ct.ThrowIfCancellationRequested();
+            beforeAttempt?.Invoke();
+            IEnumerable<string> runArgs = forceHttp11 ? ["-c", "http.version=HTTP/1.1", .. args] : args;
+            var r = await git.RunAsync(workDir, runArgs, ct, timeout).ConfigureAwait(false);
+            if (r.Ok || attempt >= NetworkRetryDelays.Length || !IsTransientNetworkError(r.Both))
+                return r;
+            if (IsHttp2Error(r.Both)) forceHttp11 = true;
+            await _delay(NetworkRetryDelays[attempt], ct).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>Removes leftover git lock files inside our private sync clone (e.g. left behind after a crash, sleep, or timeout kill).</summary>
+    internal static void CleanStaleLocks(string workDir)
+    {
+        string gitDir = Path.Combine(workDir, ".git");
+        if (!Directory.Exists(gitDir)) return;
+        foreach (var name in new[] { "index.lock", "HEAD.lock", "FETCH_HEAD.lock", "packed-refs.lock", "shallow.lock", "config.lock" })
+            TryDeleteFile(Path.Combine(gitDir, name));
+        string refsDir = Path.Combine(gitDir, "refs");
+        if (Directory.Exists(refsDir))
+        {
+            try
+            {
+                foreach (var lockFile in Directory.EnumerateFiles(refsDir, "*.lock", SearchOption.AllDirectories))
+                    TryDeleteFile(lockFile);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try { if (File.Exists(path)) { File.SetAttributes(path, FileAttributes.Normal); File.Delete(path); } }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     // ---- one round of merging ----------------------------------------------------------------------
@@ -214,8 +296,10 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
         if (diff.Ok) return false;
 
         var args = new List<string>();
+        var name = git.RunAsync(o.WorkDir, ["config", "user.name"], CancellationToken.None).GetAwaiter().GetResult();
+        if (!name.Ok || name.Out.Trim().Length == 0) args.AddRange(["-c", "user.name=M-DeskCal"]);
         var email = git.RunAsync(o.WorkDir, ["config", "user.email"], CancellationToken.None).GetAwaiter().GetResult();
-        if (!email.Ok || email.Out.Trim().Length == 0) args.AddRange(["-c", "user.name=M-DeskCal", "-c", "user.email=m-deskcal@localhost"]);
+        if (!email.Ok || email.Out.Trim().Length == 0) args.AddRange(["-c", "user.email=m-deskcal@localhost"]);
         string message = $"캘린더 동기화 ({Environment.MachineName}): 올림 {report.Sent}, 지움 {report.RemovedThere}";
         args.AddRange(["commit", "--quiet", "-m", message, "--", o.Folder]);
         Run(o, "커밋하지 못했습니다", [.. args]);
@@ -312,6 +396,8 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
             ? "\n이 컴퓨터의 git 에 로그인되어 있지 않습니다. 명령 창에서 'git clone <주소>' 를 한 번 실행해 로그인하세요."
         : err.Contains("not found", StringComparison.OrdinalIgnoreCase) || err.Contains("does not exist", StringComparison.OrdinalIgnoreCase)
             ? "\n주소가 맞는지, 이 계정이 저장소에 접근할 수 있는지 확인하세요."
+        : IsTransientNetworkError(err)
+            ? "\n네트워크 또는 DNS 응답이 일시적으로 불안정합니다. 인터넷 연결이 복구되면 자동으로 다시 시도합니다."
         : "";
 
     private static void DeleteTree(string dir)

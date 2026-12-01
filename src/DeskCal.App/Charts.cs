@@ -262,7 +262,7 @@ internal static class Charts
         return grid;
     }
 
-    private static readonly Color[] HeatPalette =
+    private static readonly Color[] DefaultHeatPalette =
     [
         Color.FromRgb(0xF1, 0xF5, 0xF9), // 0
         Color.FromRgb(0xDB, 0xEA, 0xFE), // 1
@@ -271,18 +271,42 @@ internal static class Charts
         Color.FromRgb(0x1D, 0x4E, 0xD8), // 4
     ];
 
+    /// <summary>Build a 5-step heatmap palette (empty + 4 intensity levels) derived from an optional topic color hex.</summary>
+    internal static Color[] BuildHeatPalette(string? accentHex)
+    {
+        if (UiColors.TryParse(accentHex) is not { } baseColor)
+            return DefaultHeatPalette;
+
+        static Color Blend(Color a, Color b, double t) => Color.FromRgb(
+            (byte)Math.Round(a.R + (b.R - a.R) * t),
+            (byte)Math.Round(a.G + (b.G - a.G) * t),
+            (byte)Math.Round(a.B + (b.B - a.B) * t));
+
+        return
+        [
+            DefaultHeatPalette[0],               // 0: no activity
+            Blend(Colors.White, baseColor, 0.25), // 1: low
+            Blend(Colors.White, baseColor, 0.56), // 2: medium
+            baseColor,                            // 3: topic color
+            Blend(baseColor, Colors.Black, 0.30), // 4: high (deep shade)
+        ];
+    }
+
+    private static bool IsDark(Color c) => (0.299 * c.R + 0.587 * c.G + 0.114 * c.B) < 155;
+
     /// <summary>
     /// Calendar heatmap: 7-column month grid for Month periods; GitHub-style week columns for Quarter / HalfYear / Year / long Custom.
     /// Clicking any day cell navigates the desktop calendar to that date.
     /// </summary>
-    public static UIElement CalendarHeatmap(PeriodRange range, IReadOnlyDictionary<DateOnly, DayHeat> days, Action<DateOnly> onDayClick)
+    public static UIElement CalendarHeatmap(PeriodRange range, IReadOnlyDictionary<DateOnly, DayHeat> days, Action<DateOnly> onDayClick, string? accentHex = null)
     {
+        var palette = BuildHeatPalette(accentHex);
         if (range.Kind == PeriodKind.Month)
-            return MonthHeatmap(range, days, onDayClick);
-        return GrassHeatmap(range, days, onDayClick);
+            return MonthHeatmap(range, days, onDayClick, palette);
+        return GrassHeatmap(range, days, onDayClick, palette);
     }
 
-    private static UIElement MonthHeatmap(PeriodRange range, IReadOnlyDictionary<DateOnly, DayHeat> days, Action<DateOnly> onDayClick)
+    private static UIElement MonthHeatmap(PeriodRange range, IReadOnlyDictionary<DateOnly, DayHeat> days, Action<DateOnly> onDayClick, Color[] palette)
     {
         string[] dows = ["일", "월", "화", "수", "목", "금", "토"];
         int lead = (int)range.From.DayOfWeek;
@@ -312,16 +336,17 @@ internal static class Charts
             int r = idx / 7 + 1, c = idx % 7;
             days.TryGetValue(d, out var heat);
             int lvl = heat?.Intensity ?? 0;
+            var cellColor = palette[Math.Clamp(lvl, 0, 4)];
             var cell = new Border
             {
-                Background = UiColors.Frozen(HeatPalette[Math.Clamp(lvl, 0, 4)]),
+                Background = UiColors.Frozen(cellColor),
                 CornerRadius = new CornerRadius(5), Margin = new Thickness(2), Cursor = System.Windows.Input.Cursors.Hand,
                 ToolTip = DayTooltip(d, heat),
                 Child = new TextBlock
                 {
                     Text = d.Day.ToString(CultureInfo.InvariantCulture), FontSize = 11.5,
                     FontWeight = lvl >= 3 ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = lvl >= 3 ? Brushes.White : ModernUi.InkBrush,
+                    Foreground = lvl > 0 && IsDark(cellColor) ? Brushes.White : ModernUi.InkBrush,
                     HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
                 },
             };
@@ -333,19 +358,36 @@ internal static class Charts
         return grid;
     }
 
-    private static UIElement GrassHeatmap(PeriodRange range, IReadOnlyDictionary<DateOnly, DayHeat> days, Action<DateOnly> onDayClick)
+    private static UIElement GrassHeatmap(PeriodRange range, IReadOnlyDictionary<DateOnly, DayHeat> days, Action<DateOnly> onDayClick, Color[] palette)
     {
         var start = range.From.AddDays(-(int)range.From.DayOfWeek);
         var end = range.To.AddDays(6 - (int)range.To.DayOfWeek);
         int weeks = (end.DayNumber - start.DayNumber + 1) / 7;
-        double cellSize = weeks > 30 ? 12 : 16;
+        const double labelColWidth = 18;
+        double maxPitch = weeks > 30 ? 18 : 22;
+        const double minPitch = 5;
+        double initialPitch = weeks > 30 ? 12 : 18;
 
         var outer = new StackPanel();
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(22) });
-        for (int w = 0; w < weeks; w++) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(cellSize + 3) });
+        var host = new Grid { HorizontalAlignment = HorizontalAlignment.Stretch };
+        var grid = new Grid
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Width = labelColWidth + weeks * initialPitch,
+            SnapsToDevicePixels = true,
+            UseLayoutRounding = true,
+        };
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(labelColWidth) });
+        for (int w = 0; w < weeks; w++)
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        for (int dow = 0; dow < 7; dow++) grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(cellSize + 3) });
+        var dayRows = new List<RowDefinition>(7);
+        for (int dow = 0; dow < 7; dow++)
+        {
+            var row = new RowDefinition { Height = new GridLength(initialPitch) };
+            dayRows.Add(row);
+            grid.RowDefinitions.Add(row);
+        }
 
         string[] dowLabels = ["일", "", "화", "", "목", "", "토"];
         for (int dow = 0; dow < 7; dow++)
@@ -356,6 +398,7 @@ internal static class Charts
             grid.Children.Add(dl);
         }
 
+        var cellBorders = new List<Border>();
         int lastMonth = -1;
         for (int w = 0; w < weeks; w++)
         {
@@ -364,9 +407,13 @@ internal static class Charts
             if (sample <= range.To && sample.Month != lastMonth)
             {
                 lastMonth = sample.Month;
-                var ml = new TextBlock { Text = $"{sample.Month}월", FontSize = 9.5, Foreground = ModernUi.MutedBrush, Margin = new Thickness(1, 0, 0, 3) };
+                var ml = new TextBlock
+                {
+                    Text = $"{sample.Month}월", FontSize = 9.5, Foreground = ModernUi.MutedBrush,
+                    Margin = new Thickness(1, 0, 0, 3), HorizontalAlignment = HorizontalAlignment.Left,
+                };
                 Grid.SetRow(ml, 0); Grid.SetColumn(ml, w + 1);
-                Grid.SetColumnSpan(ml, Math.Min(3, weeks - w));
+                Grid.SetColumnSpan(ml, Math.Min(4, weeks - w));
                 grid.Children.Add(ml);
             }
 
@@ -378,22 +425,58 @@ internal static class Charts
                 int lvl = heat?.Intensity ?? 0;
                 var box = new Border
                 {
-                    Width = cellSize, Height = cellSize, CornerRadius = new CornerRadius(2.5),
-                    Background = UiColors.Frozen(HeatPalette[Math.Clamp(lvl, 0, 4)]),
-                    Cursor = System.Windows.Input.Cursors.Hand, ToolTip = DayTooltip(d, heat),
+                    Margin = new Thickness(1),
+                    CornerRadius = new CornerRadius(2.5),
+                    Background = UiColors.Frozen(palette[Math.Clamp(lvl, 0, 4)]),
+                    Cursor = System.Windows.Input.Cursors.Hand,
+                    ToolTip = DayTooltip(d, heat),
                 };
                 var captured = d;
                 box.MouseLeftButtonUp += (_, _) => onDayClick(captured);
                 Grid.SetRow(box, dow + 1); Grid.SetColumn(box, w + 1);
                 grid.Children.Add(box);
+                cellBorders.Add(box);
             }
         }
 
-        outer.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = grid });
+        // Adapt grid width and square row pitch to the card's actual width so a full year fits without horizontal scrolling.
+        double lastWidth = -1;
+        double maxGridWidth = labelColWidth + weeks * maxPitch;
+        double minGridWidth = labelColWidth + weeks * minPitch;
+        void FitToWidth(double hostWidth)
+        {
+            if (hostWidth <= labelColWidth || weeks <= 0) return;
+            double targetW = Math.Clamp(hostWidth, minGridWidth, maxGridWidth);
+            if (Math.Abs(targetW - lastWidth) < 0.5) return;
+            lastWidth = targetW;
+
+            grid.Width = targetW;
+            double pitch = (targetW - labelColWidth) / weeks;
+            var rowH = new GridLength(pitch);
+            foreach (var row in dayRows) row.Height = rowH;
+
+            double m = pitch >= 15 ? 1.25 : pitch >= 9 ? 1.0 : 0.5;
+            double cr = pitch >= 12 ? 2.5 : pitch >= 8 ? 2.0 : 1.0;
+            var margin = new Thickness(m);
+            var radius = new CornerRadius(cr);
+            foreach (var b in cellBorders)
+            {
+                b.Margin = margin;
+                b.CornerRadius = radius;
+            }
+        }
+
+        host.Children.Add(grid);
+        host.SizeChanged += (_, e) => FitToWidth(e.NewSize.Width);
+        if (weeks > 60)
+            outer.Children.Add(new ScrollViewer { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, Content = host });
+        else
+            outer.Children.Add(host);
+
         // Legend
         var legend = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 0, 0) };
         legend.Children.Add(new TextBlock { Text = "적음 ", FontSize = 10, Foreground = ModernUi.MutedBrush, VerticalAlignment = VerticalAlignment.Center });
-        foreach (var c in HeatPalette)
+        foreach (var c in palette)
             legend.Children.Add(new Border { Width = 10, Height = 10, CornerRadius = new CornerRadius(2), Background = UiColors.Frozen(c), Margin = new Thickness(2, 0, 2, 0) });
         legend.Children.Add(new TextBlock { Text = " 많음 (칸 클릭 → 달력 이동)", FontSize = 10, Foreground = ModernUi.MutedBrush, VerticalAlignment = VerticalAlignment.Center });
         outer.Children.Add(legend);

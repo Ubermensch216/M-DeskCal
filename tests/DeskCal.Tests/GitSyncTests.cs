@@ -607,4 +607,38 @@ public sealed class GitInstallerTests : IDisposable
         var untrustedX64 = GitInstaller.SelectInstallerAsset(json, Architecture.X64, is64BitOs: true);
         Assert.Null(untrustedX64);
     }
+
+    [Theory]
+    [InlineData("fatal: unable to access 'https://github.com/a/b.git/': Could not resolve host: github.com", true)]
+    [InlineData("fatal: unable to access 'https://github.com/a/b.git/': Recv failure: Connection was reset", true)]
+    [InlineData("error: RPC failed; curl 92 HTTP/2 stream 5 was not closed cleanly", true)]
+    [InlineData("fatal: unable to access 'https://github.com/a/b.git/': The requested URL returned error: 503", true)]
+    [InlineData("fatal: Authentication failed for 'https://github.com/a/b.git/'", false)]
+    [InlineData("fatal: repository 'https://github.com/a/b.git/' not found", false)]
+    public void Transient_network_errors_are_classified_accurately(string stderr, bool expected) =>
+        Assert.Equal(expected, GitCalendarSync.IsTransientNetworkError(stderr));
+
+    [Fact]
+    public void CleanStaleLocks_removes_lock_files_without_touching_repo_data()
+    {
+        var work = Path.Combine(_tempDir, "repo");
+        var gitDir = Path.Combine(work, ".git");
+        var refsHeads = Path.Combine(gitDir, "refs", "heads");
+        Directory.CreateDirectory(refsHeads);
+        var indexLock = Path.Combine(gitDir, "index.lock");
+        var fetchLock = Path.Combine(gitDir, "FETCH_HEAD.lock");
+        var refLock = Path.Combine(refsHeads, "main.lock");
+        var headFile = Path.Combine(gitDir, "HEAD");
+        File.WriteAllText(indexLock, "");
+        File.WriteAllText(fetchLock, "");
+        File.WriteAllText(refLock, "");
+        File.WriteAllText(headFile, "ref: refs/heads/main\n");
+
+        GitCalendarSync.CleanStaleLocks(work);
+
+        Assert.False(File.Exists(indexLock));
+        Assert.False(File.Exists(fetchLock));
+        Assert.False(File.Exists(refLock));
+        Assert.True(File.Exists(headFile));
+    }
 }
