@@ -206,8 +206,9 @@ public partial class MainWindow : Window
     {
         var s = settings.Sanitized();
         if (s.Mode != _settings.Mode) _anchor = Today();
+        else _anchor = BoardLayout.AdvanceAnchorOnDayChange(_anchor, _renderedToday, Today(), _settings);
         _settings = s;
-        Render();
+        Render(followDayChange: false);
     }
 
     /// <summary>The date the board is currently centred on (its month is what "print" prints).</summary>
@@ -216,15 +217,15 @@ public partial class MainWindow : Window
     private DateOnly? _highlightedDay;
     private System.Windows.Threading.DispatcherTimer? _highlightTimer;
 
-    internal void GoToday() { _highlightedDay = null; _anchor = Today(); Render(); }
-    internal void GoTo(DateOnly date) { _highlightedDay = null; _anchor = date; Render(); }
+    internal void GoToday() { _highlightedDay = null; _anchor = Today(); Render(followDayChange: false); }
+    internal void GoTo(DateOnly date) { _highlightedDay = null; _anchor = date; Render(followDayChange: false); }
 
     /// <summary>Navigate to <paramref name="date"/> and briefly outline that day cell so same-month jumps are visible.</summary>
     internal void GoToAndHighlight(DateOnly date)
     {
         _highlightedDay = date;
         _anchor = date;
-        Render();
+        Render(followDayChange: false);
         _highlightTimer?.Stop();
         _highlightTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(2.5) };
         _highlightTimer.Tick += (_, _) =>
@@ -285,6 +286,7 @@ public partial class MainWindow : Window
     /// <summary>Show the board and pin it above the desktop. Safe to call when it is already visible.</summary>
     internal void ShowBoard()
     {
+        if (Today() != _renderedToday && _editingDay is null) Render();
         if (!IsVisible) Show();
         if (!_editMode) AttachToDesktop();
     }
@@ -323,7 +325,7 @@ public partial class MainWindow : Window
     }
 
     // Windows reorders top-level windows when other apps activate, so keep us just above the desktop.
-    // The same tick notices midnight so "today" moves on without user action.
+    // The same tick notices midnight so "today" (and the displayed month/week when showing today) moves on without user action.
     private System.Windows.Threading.DispatcherTimer StartTimer()
     {
         var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
@@ -398,7 +400,7 @@ public partial class MainWindow : Window
     private void Navigate(int direction)
     {
         _anchor = BoardLayout.Step(_anchor, direction, _settings);
-        Render();
+        Render(followDayChange: false);
     }
 
     private void Prev_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; Navigate(-1); }
@@ -1182,11 +1184,14 @@ public partial class MainWindow : Window
     private static DateOnly Today() => DateOnly.FromDateTime(DateTime.Today);
     private static string DayKey(DateOnly d) => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-    private void Render()
+    private void Render(bool followDayChange = true)
     {
         var s = _settings;
         var culture = CultureInfo.CurrentCulture;
-        _renderedToday = Today();
+        var today = Today();
+        if (followDayChange)
+            _anchor = BoardLayout.AdvanceAnchorOnDayChange(_anchor, _renderedToday, today, s);
+        _renderedToday = today;
         ExtendRepeats();
         var grid = BoardLayout.Build(_anchor, _renderedToday, s);
         var byDay = _contentHidden ? [] : LoadItems(grid);

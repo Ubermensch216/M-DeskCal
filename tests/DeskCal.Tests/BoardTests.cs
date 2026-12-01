@@ -156,6 +156,53 @@ public class BoardLayoutTests
         Assert.False(BoardLayout.IsAtToday(today.AddDays(-1), today, lineFloat));
     }
 
+    [Fact]
+    public void AdvanceAnchorOnDayChange_follows_month_and_year_rollover_when_at_today()
+    {
+        var nov30 = new DateOnly(2026, 11, 30);
+        var dec1 = new DateOnly(2026, 12, 1);
+
+        foreach (var mode in new[] { DisplayMode.FixedMonth, DisplayMode.FullMonth, DisplayMode.SingleLine })
+        {
+            var s = new BoardSettings { Mode = mode };
+            // Board was on November (today's month on Nov 30) -> must advance to December on Dec 1.
+            var next = BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2026, 11, 15), nov30, dec1, s);
+            Assert.Equal(dec1, next);
+            Assert.True(BoardLayout.IsAtToday(next, dec1, s));
+            var grid = BoardLayout.Build(next, dec1, s);
+            Assert.Equal(new DateOnly(2026, 12, 1), grid.TitleStart);
+
+            // Year rollover: Dec 31 -> Jan 1.
+            var dec31 = new DateOnly(2026, 12, 31);
+            var jan1 = new DateOnly(2027, 1, 1);
+            Assert.Equal(jan1, BoardLayout.AdvanceAnchorOnDayChange(dec31, dec31, jan1, s));
+
+            // User explicitly navigated to another month (Oct 2026 or Feb 2027) -> stay put.
+            Assert.Equal(new DateOnly(2026, 10, 1), BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2026, 10, 1), nov30, dec1, s));
+            Assert.Equal(new DateOnly(2027, 2, 1), BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2027, 2, 1), nov30, dec1, s));
+
+            // First render (previousToday == default) -> never overwrite anchor.
+            Assert.Equal(new DateOnly(2026, 11, 1), BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2026, 11, 1), default, dec1, s));
+        }
+    }
+
+    [Fact]
+    public void AdvanceAnchorOnDayChange_follows_week_and_day_rollover_in_floating_modes()
+    {
+        // FloatingMonth (Sunday start): Saturday Nov 28 -> Sunday Nov 29 crosses into the next week.
+        var floating = new BoardSettings { Mode = DisplayMode.FloatingMonth, FirstDayOfWeek = DayOfWeek.Sunday };
+        var sat = new DateOnly(2026, 11, 28);
+        var sun = new DateOnly(2026, 11, 29);
+        Assert.Equal(sun, BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2026, 11, 23), sat, sun, floating));
+        // Navigated to a different week -> stay put.
+        Assert.Equal(new DateOnly(2026, 11, 8), BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2026, 11, 8), sat, sun, floating));
+
+        // SingleLineFloating: advances day by day when anchored at previousToday.
+        var lineFloat = new BoardSettings { Mode = DisplayMode.SingleLineFloating };
+        Assert.Equal(sun, BoardLayout.AdvanceAnchorOnDayChange(sat, sat, sun, lineFloat));
+        Assert.Equal(new DateOnly(2026, 11, 20), BoardLayout.AdvanceAnchorOnDayChange(new DateOnly(2026, 11, 20), sat, sun, lineFloat));
+    }
+
     // ---- Week numbers ------------------------------------------------------
 
     [Fact]

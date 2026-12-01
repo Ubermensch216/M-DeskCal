@@ -66,6 +66,17 @@ public static class BoardLayout
         };
     }
 
+    /// <summary>
+    /// Anchor to use after the system date moves from <paramref name="previousToday"/> to <paramref name="newToday"/>.
+    /// When the board was showing <paramref name="previousToday"/>'s view, it follows the clock into <paramref name="newToday"/>'s view
+    /// (so month-based modes advance into the new month and floating modes advance into the new week/day); when the user had navigated
+    /// elsewhere, the anchor stays put.
+    /// </summary>
+    public static DateOnly AdvanceAnchorOnDayChange(DateOnly anchor, DateOnly previousToday, DateOnly newToday, BoardSettings settings) =>
+        previousToday != default && newToday != previousToday && IsAtToday(anchor, previousToday, settings)
+            ? newToday
+            : anchor;
+
     public static DateOnly StartOfWeek(DateOnly date, DayOfWeek firstDay)
     {
         int diff = ((int)date.DayOfWeek - (int)firstDay + 7) % 7;
