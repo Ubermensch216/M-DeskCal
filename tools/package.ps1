@@ -10,19 +10,15 @@ $stage = Join-Path $root "$Out\$name"
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage "app") | Out-Null
 
-# 앱과 MCP 서버를 같은 폴더에 게시한다 (공통 런타임 파일은 한 벌, 미사용 어셈블리·R2R 중복·외국어 리소스는 제거)
-$trimArgs = @(
+# 앱과 MCP 서버를 같은 폴더에 게시한다 (공통 런타임 파일은 한 벌, 외국어 리소스·디버그 기호는 제외)
+# 주의: PublishTrimmed/ILLink 로 .NET·WPF 런타임 DLL을 재작성하면 Microsoft 디지털 서명과 ReadyToRun 네이티브 이미지가
+#       제거되어 Windows Defender 클라우드 검사(Event 2010)로 실행이 1~2분 지연되므로 원본 서명 DLL을 그대로 유지한다.
+$pubArgs = @(
     "-p:SatelliteResourceLanguages=ko",
     "-p:DebugType=none",
-    "-p:DebugSymbols=false",
-    "-p:_SuppressWpfTrimError=true",
-    "-p:_SuppressWinFormsTrimError=true",
-    "-p:PublishTrimmed=true",
-    "-p:TrimMode=partial",
-    "-p:BuiltInComInteropSupport=true",
-    "-p:NoWarn=IL2026%3BIL2050%3BIL2062%3BIL2067%3BIL2070%3BIL2072%3BIL2075%3BIL2087%3BIL2104"
+    "-p:DebugSymbols=false"
 )
-dotnet publish (Join-Path $root "src\DeskCal.App\DeskCal.App.csproj") -c Release -r win-x64 --self-contained true @trimArgs -o (Join-Path $stage "app") -nologo -v q
+dotnet publish (Join-Path $root "src\DeskCal.App\DeskCal.App.csproj") -c Release -r win-x64 --self-contained true @pubArgs -o (Join-Path $stage "app") -nologo -v q
 if ($LASTEXITCODE -ne 0) { throw "publish failed: DeskCal.App" }
 
 $mcpTmp = Join-Path $stage "mcp-tmp"

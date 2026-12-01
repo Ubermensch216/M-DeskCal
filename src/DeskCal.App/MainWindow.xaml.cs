@@ -58,7 +58,12 @@ public partial class MainWindow : Window
 
     private static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol");
 
-    public MainWindow()
+    private int _renderSuspend;
+    private bool _renderPending;
+
+    public MainWindow() : this(deferInitialRender: false) { }
+
+    internal MainWindow(bool deferInitialRender)
     {
         InitializeComponent();
         System.Windows.DataObject.AddPastingHandler(EditorBox, EditorBox_Pasting);
@@ -68,7 +73,29 @@ public partial class MainWindow : Window
             _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
             ((HwndSource)PresentationSource.FromVisual(this)!).AddHook(WndProc);
         };
-        Render();
+        if (!deferInitialRender) Render();
+    }
+
+    /// <summary>Coalesce multiple setup calls during start-up into a single calendar render.</summary>
+    internal IDisposable DeferRender()
+    {
+        _renderSuspend++;
+        return new RenderScope(this);
+    }
+
+    private sealed class RenderScope(MainWindow owner) : IDisposable
+    {
+        private bool _disposed;
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            if (--owner._renderSuspend == 0 && owner._renderPending)
+            {
+                owner._renderPending = false;
+                owner.Render(followDayChange: false);
+            }
+        }
     }
 
     // ---- public surface ----------------------------------------------------
@@ -1186,6 +1213,7 @@ public partial class MainWindow : Window
 
     private void Render(bool followDayChange = true)
     {
+        if (_renderSuspend > 0) { _renderPending = true; return; }
         var s = _settings;
         var culture = CultureInfo.CurrentCulture;
         var today = Today();

@@ -193,31 +193,34 @@ public partial class App : System.Windows.Application
             return;
         }
 
-        _board = new MainWindow();
-        _board.SetItems(items);
-        _board.SetHistory(history);
-        _board.SetCountdowns(_countdowns);
-        _board.SetEvents(events, series, reminders);
+        _board = new MainWindow(deferInitialRender: true);
         var loaded = HolidayOverrideFile.Load(HolidaysPath);
         _days = new KoreanDays(loaded.Overrides);
-        _board.SetCalendar(_days);
-        _board.SetSettingsStore(settings);
-        _board.SetTags(_tagRepo);
-        _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
-        _board.CountdownsChanged += CountdownsChanged;
+        using (_board.DeferRender())
+        {
+            _board.SetItems(items);
+            _board.SetHistory(history);
+            _board.SetCountdowns(_countdowns);
+            _board.SetEvents(events, series, reminders);
+            _board.SetCalendar(_days);
+            _board.SetSettingsStore(settings);
+            _board.SetTags(_tagRepo);
+            _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
+            _board.CountdownsChanged += CountdownsChanged;
+            _board.ApplySettings(_boardStore.Load());
+            _board.EnsureUnlocked = EnsureUnlocked;
+            _board.GearClicked += ShowQuickMenu;
+            _board.SyncClicked += OnHeaderSyncClick;
+            _board.SyncResultClicked += OpenPreferredSyncSettings;
+            _board.SyncAnchor.ContextMenu = BuildSyncButtonMenu();
+            _board.ChatSubmitted += prompt => OpenCalendarChat(prompt);
+            _board.ChatTextPasted += text => { if (EnsureUnlocked()) CalendarChatWindow.ShowWithDraft(MakeChatHost(), text); };
+            _board.ChatImagePasted += bmp => { if (EnsureUnlocked()) CalendarChatWindow.ShowWithImage(MakeChatHost(), bmp); };
+            if (_lock.Hidden) _board.SetContentHidden(true);      // a restart must not undo the lock
+        }
         if (loaded.Errors.Count > 0 && !snapshotMode)
             System.Windows.MessageBox.Show("holidays.json 에 문제가 있어 해당 항목을 건너뛰었습니다.\n\n" + string.Join("\n", loaded.Errors),
                 "M-DeskCal 휴일 데이터");
-        _board.ApplySettings(_boardStore.Load());
-        _board.EnsureUnlocked = EnsureUnlocked;
-        _board.GearClicked += ShowQuickMenu;
-        _board.SyncClicked += OnHeaderSyncClick;
-        _board.SyncResultClicked += OpenPreferredSyncSettings;
-        _board.SyncAnchor.ContextMenu = BuildSyncButtonMenu();
-        _board.ChatSubmitted += prompt => OpenCalendarChat(prompt);
-        _board.ChatTextPasted += text => { if (EnsureUnlocked()) CalendarChatWindow.ShowWithDraft(MakeChatHost(), text); };
-        _board.ChatImagePasted += bmp => { if (EnsureUnlocked()) CalendarChatWindow.ShowWithImage(MakeChatHost(), bmp); };
-        if (_lock.Hidden) _board.SetContentHidden(true);      // a restart must not undo the lock
 
         // Restore the saved board rectangle (physical pixels), falling back onto a connected monitor when off-screen or implausible.
         var screens = Forms.Screen.AllScreens
