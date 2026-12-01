@@ -1431,19 +1431,19 @@ public partial class MainWindow : Window
         var accent = Color.FromRgb(0x3B, 0x82, 0xF6);
         if (_cellBgs.TryGetValue(cell.Date, out var cellBgHex) && UiColors.Parse(cellBgHex, Colors.Transparent) is { A: > 0 } cc)
             border.Background = new SolidColorBrush(WithAlpha(cc, 0x66));
-        else if (isHighlighted) border.Background = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xC8, 0x57));
-        else if (cell.IsToday) border.Background = new SolidColorBrush(dense ? Color.FromArgb(0xB0, accent.R, accent.G, accent.B)
-                                                                              : Color.FromArgb(0x26, accent.R, accent.G, accent.B));
-        if (cell.IsToday && !isHighlighted && !dense)
-        {
-            // today: a thin accent outline on top of the tint, so it reads even over a busy background photo
-            border.BorderBrush = new SolidColorBrush(Color.FromArgb(0x8C, accent.R, accent.G, accent.B));
-            border.BorderThickness = new Thickness(1);
-        }
+        else if (isHighlighted)
+            border.Background = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xC8, 0x57));
         else if (isDayOffCell && !string.IsNullOrWhiteSpace(s.HolidayBgColor))
         {
             var hc = UiColors.Parse(s.HolidayBgColor, Colors.Transparent);
             if (hc.A > 0) border.Background = new SolidColorBrush(WithAlpha(hc, 0x44));
+        }
+
+        if (cell.IsToday && !isHighlighted)
+        {
+            // today: highlight the cell border only, keeping the same background as normal cells
+            border.BorderBrush = new SolidColorBrush(Color.FromArgb(0xCC, accent.R, accent.G, accent.B));
+            border.BorderThickness = new Thickness(1.5);
         }
         if (dense || s.Mode is DisplayMode.SingleLine or DisplayMode.SingleLineFloating) border.MinHeight = size * 2.4;
 

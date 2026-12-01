@@ -44,8 +44,23 @@ internal static class McpWindow
             if (access.HasToken && System.Windows.MessageBox.Show(win, "새 토큰을 만들면 지금 쓰는 토큰은 바로 쓸 수 없게 됩니다. AI 프로그램의 설정도 새 토큰으로 바꿔야 합니다.", "새 토큰",
                     MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
             string token = access.NewToken();
-            var config = new { mcpServers = new Dictionary<string, object> { ["m-deskcal"] = new { command = ServerPath, env = new Dictionary<string, string> { ["DESKCAL_MCP_TOKEN"] = token } } } };
-            snippet.Text = JsonSerializer.Serialize(config, new JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+            using (var ms = new MemoryStream())
+            {
+                using (var w = new Utf8JsonWriter(ms, new JsonWriterOptions { Indented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+                {
+                    w.WriteStartObject();
+                    w.WriteStartObject("mcpServers");
+                    w.WriteStartObject("m-deskcal");
+                    w.WriteString("command", ServerPath);
+                    w.WriteStartObject("env");
+                    w.WriteString("DESKCAL_MCP_TOKEN", token);
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+                    w.WriteEndObject();
+                }
+                snippet.Text = System.Text.Encoding.UTF8.GetString(ms.ToArray());
+            }
             snippet.Visibility = Visibility.Visible;
             tokenState.Text = "새 토큰입니다. 아래 설정을 복사해 AI 프로그램(예: Claude Desktop 의 설정 파일)에 붙여넣으세요. 이 창을 닫으면 토큰을 다시 볼 수 없습니다.";
             if (!access.Enabled) { access.Enabled = true; enabled.IsChecked = true; }

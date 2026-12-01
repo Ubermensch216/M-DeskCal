@@ -96,6 +96,30 @@ public sealed class TagRepositoryTests : IDisposable
     }
 
     [Fact]
+    public void Create_and_update_roundtrip_goal_journal_and_rules_without_reflection()
+    {
+        var created = _tags.Create(
+            "DEV",
+            "#FF9500",
+            "💻",
+            isPrivate: true,
+            goal: new TagGoal(TagGoalKind.Minutes, 300, TagGoalPeriod.Week),
+            journal: new TagJournalConfig(PromptOnComplete: true, Prompt: "오늘 배운 점", Unit: "시간", UseRating: true, DefaultJournal: false),
+            rules: new TagRules(["개발", "코딩"]));
+
+        var loaded = _tags.Get(created.Id)!;
+        Assert.Equal("DEV", loaded.Name);
+        Assert.Equal("💻", loaded.Icon);
+        Assert.True(loaded.IsPrivate);
+        Assert.Equal(new TagGoal(TagGoalKind.Minutes, 300, TagGoalPeriod.Week), loaded.Goal);
+        Assert.Equal(new TagJournalConfig(true, "오늘 배운 점", "시간", true, false), loaded.Journal);
+        Assert.Equal(["개발", "코딩"], loaded.Rules?.Keywords);
+
+        Assert.True(_tags.Update(loaded with { Rules = new TagRules(["개발", "코딩", "배포"]) }));
+        Assert.Equal(["개발", "코딩", "배포"], _tags.Get(created.Id)!.Rules?.Keywords);
+    }
+
+    [Fact]
     public void Event_series_split_and_item_series_inherit_tags()
     {
         var work = _tags.Create("업무", "#4C8DFF");

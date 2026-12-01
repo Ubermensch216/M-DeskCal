@@ -331,7 +331,11 @@ internal static class TagPickerPopup
 /// <summary>Modal dialog to create or edit a single topic tag's name, colour, icon, goal, journal and rules.</summary>
 internal static class TagEditDialog
 {
-    private static readonly string[] QuickIcons = ["", "💼", "🤝", "🌿", "🏃", "🏠", "📚", "📖", "📝", "🎯", "🎸", "✈️", "💡", "💰", "❤️"];
+    private static readonly string[] QuickIcons =
+    [
+        "", "💻", "🖥️", "⌨️", "🛠️", "⚙️", "🐛", "🚀", "🤖",
+        "💼", "🤝", "🌿", "🏃", "🏠", "📚", "📖", "📝", "🎯", "🎸", "✈️", "💡", "💰", "❤️",
+    ];
 
     public static Tag? Show(Window? owner, TagRepository repo, Tag? existing = null)
     {

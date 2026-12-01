@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using DeskCal.Core;
 using Microsoft.Data.Sqlite;
 
@@ -8,14 +10,15 @@ namespace DeskCal.Data;
 /// Manages topic tags (<c>tags</c>) and their ordered assignment to events and day-cell items (<c>entity_tags</c>).
 /// Position 0 is the entry's primary topic (used for default cell colour and 100%-summed time breakdown).
 /// </summary>
-public sealed class TagRepository(DeskCalDb db, IClock clock) : RepoBase(db, clock)
+public sealed partial class TagRepository(DeskCalDb db, IClock clock) : RepoBase(db, clock)
 {
     internal const string Cols = "id, name, color, icon, sort, archived, private, goal, journal, rules, updated_at, deleted";
 
-    private static readonly JsonSerializerOptions JsonOpts = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-    };
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+    [JsonSerializable(typeof(TagGoal))]
+    [JsonSerializable(typeof(TagJournalConfig))]
+    [JsonSerializable(typeof(TagRules))]
+    private sealed partial class TagJsonContext : JsonSerializerContext;
 
     public IReadOnlyList<Tag> List(bool includeArchived = true)
     {
@@ -405,19 +408,25 @@ public sealed class TagRepository(DeskCalDb db, IClock clock) : RepoBase(db, clo
         r.GetInt32(offset + 4),
         r.GetInt32(offset + 5) != 0,
         r.GetInt32(offset + 6) != 0,
-        Deserialize<TagGoal>(Str(r, offset + 7)),
-        Deserialize<TagJournalConfig>(Str(r, offset + 8)),
-        Deserialize<TagRules>(Str(r, offset + 9)),
+        Deserialize(Str(r, offset + 7), TagJsonContext.Default.TagGoal),
+        Deserialize(Str(r, offset + 8), TagJsonContext.Default.TagJournalConfig),
+        Deserialize(Str(r, offset + 9), TagJsonContext.Default.TagRules),
         r.GetInt64(offset + 10),
         r.GetInt32(offset + 11) != 0);
 
-    internal static string? Serialize<T>(T? value) where T : class =>
-        value is null ? null : JsonSerializer.Serialize(value, JsonOpts);
+    internal static string? Serialize(TagGoal? value) =>
+        value is null ? null : JsonSerializer.Serialize(value, TagJsonContext.Default.TagGoal);
 
-    internal static T? Deserialize<T>(string? json) where T : class
+    internal static string? Serialize(TagJournalConfig? value) =>
+        value is null ? null : JsonSerializer.Serialize(value, TagJsonContext.Default.TagJournalConfig);
+
+    internal static string? Serialize(TagRules? value) =>
+        value is null ? null : JsonSerializer.Serialize(value, TagJsonContext.Default.TagRules);
+
+    private static T? Deserialize<T>(string? json, JsonTypeInfo<T> typeInfo) where T : class
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
-        try { return JsonSerializer.Deserialize<T>(json, JsonOpts); }
+        try { return JsonSerializer.Deserialize(json, typeInfo); }
         catch (JsonException) { return null; }
     }
 
