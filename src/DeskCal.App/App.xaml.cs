@@ -167,7 +167,7 @@ public partial class App : System.Windows.Application
         _accuracy = new DeskCal.Ai.AccuracyStore(settings);
         _rollover = new DeskCal.Ai.RolloverService(items, new DeskCal.Data.ActivityRepository(db, clock), settings, clock, IsNonWorkingDay, day =>
             DeskCal.Core.FreeTimeFinder.BusyFromEvents(DeskCal.Core.EventOccurrences.Expand(events.GetAllActive(), events.GetExceptions(), day, day, isDayOff))
-                .Where(b => b.Date == day).Sum(b => b.EndMinute - b.StartMinute));
+                .Where(b => b.Date == day).Sum(b => b.EndMinute - b.StartMinute), events);
         // a notice in the event editor when the new event overlaps or repeats another (not in the scripted snapshot runs: they must never wait for a click)
         if (!snapshotMode)
             EventEditorWindow.ClashCheck = (day, title, start, end, ownId) => _conflicts!.Check(day, title, start, end, ownId).Select(c => c.Describe()).ToList();

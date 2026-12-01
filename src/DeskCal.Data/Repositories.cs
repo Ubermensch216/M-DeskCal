@@ -413,6 +413,44 @@ public sealed class EventRepository(DeskCalDb db, IClock clock) : RepoBase(db, c
         return cmd.ExecuteNonQuery() > 0;
     }
 
+    /// <summary>Move an event so it starts on <paramref name="newStartDay"/>, preserving start/end times and multi-day span.</summary>
+    public bool Move(string id, DateOnly newStartDay)
+    {
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        EventEntry? before;
+        using (var sel = Cmd(c, $"SELECT {Cols} FROM events WHERE id=$i", tx, ("$i", id)))
+        using (var r = sel.ExecuteReader())
+            before = r.Read() ? Map(r) : null;
+        if (before is null || before.Deleted || !EventTime.TryParse(before.Start, out var oldStart, out var startTime))
+            return false;
+
+        string oldDay = oldStart.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        string newDay = newStartDay.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
+        if (oldDay == newDay) return false;
+
+        string newStart = EventTime.Format(newStartDay, startTime);
+        string? newEnd = before.End;
+        if (EventTime.TryParse(before.End, out var oldEnd, out var endTime))
+        {
+            int spanDays = Math.Max(0, oldEnd.DayNumber - oldStart.DayNumber);
+            newEnd = EventTime.Format(newStartDay.AddDays(spanDays), endTime);
+        }
+
+        long now = Clock.NowMs;
+        using (var upd = Cmd(c, "UPDATE events SET start=$s, \"end\"=$e, updated_at=$u WHERE id=$i AND deleted=0", tx,
+            ("$s", newStart), ("$e", newEnd), ("$u", now), ("$i", id)))
+            if (upd.ExecuteNonQuery() == 0) return false;
+        if (!string.IsNullOrEmpty(before.CountdownId))
+        {
+            using var cd = Cmd(c, "UPDATE countdowns SET date=$d WHERE id=$i", tx, ("$d", newDay), ("$i", before.CountdownId));
+            cd.ExecuteNonQuery();
+        }
+        ActivityLog.Record(c, tx, id, ActivityKind.Moved, now, oldDay, newDay);
+        tx.Commit();
+        return true;
+    }
+
     public bool SetCountdown(string id, string? countdownId)
     {
         using var c = Db.Open();

@@ -140,4 +140,41 @@ public class RolloverServiceTests : IDisposable
         Assert.All(spread, m => Assert.Contains(m.To, new[] { new DateOnly(2026, 11, 16), new DateOnly(2026, 11, 17) }));
         Assert.All(overdue, o => Assert.Equal(o.Day, _f.Items.Get(o.Id)!.Day));
     }
+
+    [Fact]
+    public void Overdue_events_are_found_moved_preserving_times_and_span_and_undone()
+    {
+        var allDay = _f.Events.Add("독서록 관리 APP", "2026-11-15", allDay: true);
+        var timed = _f.Events.Add("모임", "2026-11-15T19:00", "2026-11-15T21:00", allDay: false);
+        var multi = _f.Events.Add("출장", "2026-11-12", "2026-11-14", allDay: true);
+        _f.Events.Add("진행중 행사", "2026-11-15", "2026-11-17", allDay: true);             // spans today -> not overdue
+        _f.Events.Add("완료 일정", "2026-11-15", allDay: true, status: 1);                  // done -> excluded
+        _f.Events.Add("주간 회의", "2026-11-09T10:00", rrule: "FREQ=WEEKLY");               // repeating -> excluded
+        _f.Events.Add("기념일", "2026-11-15", allDay: true, countdownId: "cd1");             // D-day -> excluded
+        var todo = _f.Items.Add("2026-11-15", "보고서");
+
+        var svc = new RolloverService(_f.Items, new ActivityRepository(_f.Db, _f.Clock), _f.Settings, _f.Clock,
+            d => d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday, _ => 0, _f.Events);
+
+        var overdue = svc.Find(Today);
+        Assert.Equal(4, overdue.Count);
+        Assert.Contains(overdue, o => o.Id == allDay.Id && o.IsEvent && o.TimeLabel is null && o.DaysLate == 1);
+        Assert.Contains(overdue, o => o.Id == timed.Id && o.IsEvent && o.TimeLabel == "19:00" && o.DaysLate == 1);
+        Assert.Contains(overdue, o => o.Id == multi.Id && o.IsEvent && o.Day == "2026-11-12" && o.DaysLate == 2);
+        Assert.Contains(overdue, o => o.Id == todo.Id && !o.IsEvent);
+
+        var moved = svc.Apply(RolloverPlanner.AllTo(overdue, Today));
+        Assert.Equal((4, 0), (moved.Moved.Count, moved.Skipped));
+        Assert.Equal("2026-11-16", _f.Events.Get(allDay.Id)!.Start);
+        Assert.Equal(("2026-11-16T19:00", "2026-11-16T21:00"), (_f.Events.Get(timed.Id)!.Start, _f.Events.Get(timed.Id)!.End));
+        Assert.Equal(("2026-11-16", "2026-11-18"), (_f.Events.Get(multi.Id)!.Start, _f.Events.Get(multi.Id)!.End));
+        Assert.Equal("2026-11-16", _f.Items.Get(todo.Id)!.Day);
+
+        var undo = svc.UndoLast();
+        Assert.Equal((4, 0), (undo.Reverted, undo.Changed));
+        Assert.Equal("2026-11-15", _f.Events.Get(allDay.Id)!.Start);
+        Assert.Equal(("2026-11-15T19:00", "2026-11-15T21:00"), (_f.Events.Get(timed.Id)!.Start, _f.Events.Get(timed.Id)!.End));
+        Assert.Equal(("2026-11-12", "2026-11-14"), (_f.Events.Get(multi.Id)!.Start, _f.Events.Get(multi.Id)!.End));
+        Assert.Equal("2026-11-15", _f.Items.Get(todo.Id)!.Day);
+    }
 }

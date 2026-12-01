@@ -1,16 +1,22 @@
+using System.Globalization;
+
 namespace DeskCal.Core;
 
-/// <param name="DaysLate">How many days ago the item's day was.</param>
+/// <param name="DaysLate">How many days ago the entry's day was.</param>
 /// <param name="TimesMoved">How often it has already been moved to a later day (from the activity log).</param>
-public sealed record OverdueItem(string Id, string Day, string Content, int DaysLate, int TimesMoved);
+/// <param name="IsEvent">True for a calendar event (<see cref="EventEntry"/>); false for a day-cell to-do (<see cref="Item"/>).</param>
+/// <param name="TimeLabel">Start time ("HH:mm") for timed events; null for all-day events and to-do items.</param>
+public sealed record OverdueItem(
+    string Id, string Day, string Content, int DaysLate, int TimesMoved,
+    bool IsEvent = false, string? TimeLabel = null);
 
-/// <summary>An overdue item and the day it is proposed to go to.</summary>
+/// <summary>An overdue entry and the day it is proposed to go to.</summary>
 public sealed record RolloverMove(OverdueItem Item, DateOnly To);
 
 /// <summary>
-/// Unfinished to-dos on past days, and where to put them. Everything here is plain rules (no model): which items count as overdue,
-/// which day is "next", and a spread over the coming working days that leaves room on the busy ones. The user sees the result and
-/// changes it before anything moves.
+/// Unfinished to-dos and events on past days, and where to put them. Everything here is plain rules (no model): which entries count
+/// as overdue, which day is "next", and a spread over the coming working days that leaves room on the busy ones. The user sees the
+/// result and changes it before anything moves.
 /// </summary>
 public static class RolloverPlanner
 {
@@ -36,6 +42,38 @@ public static class RolloverPlanner
         }
         return list.OrderBy(o => o.Day, StringComparer.Ordinal).ThenBy(o => o.Content, StringComparer.Ordinal).ToList();
     }
+
+    /// <summary>
+    /// Non-repeating, non-D-day events that are not done, not deleted, and ended before <paramref name="today"/> (within the look-back).
+    /// Multi-day events still spanning <paramref name="today"/> are not overdue yet. Oldest first.
+    /// </summary>
+    public static IReadOnlyList<OverdueItem> FindOverdueEvents(IEnumerable<EventEntry> events, DateOnly today, IReadOnlyDictionary<string, int>? timesMoved = null)
+    {
+        var first = today.AddDays(-LookbackDays);
+        var list = new List<OverdueItem>();
+        foreach (var e in events)
+        {
+            if (e.Done || e.Deleted || e.CountdownId is not null || RecurrenceRule.From(e).IsRepeating) continue;
+            if (!EventTime.TryParse(e.Start, out var startDay, out var startTime)) continue;
+            var endDay = EventTime.TryParse(e.End, out var parsedEnd, out _) && parsedEnd > startDay ? parsedEnd : startDay;
+            if (endDay >= today || endDay < first) continue;
+            string dayStr = startDay.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            string? timeLabel = startTime is { } t ? $"{t:HH:mm}" : null;
+            int moved = timesMoved is not null && timesMoved.TryGetValue(e.Id, out int n) ? n : 0;
+            list.Add(new OverdueItem(e.Id, dayStr, e.Title, today.DayNumber - endDay.DayNumber, moved, IsEvent: true, TimeLabel: timeLabel));
+        }
+        return list.OrderBy(o => o.Day, StringComparer.Ordinal).ThenBy(o => o.Content, StringComparer.Ordinal).ToList();
+    }
+
+    /// <summary>Combined overdue to-dos and non-repeating events, oldest first.</summary>
+    public static IReadOnlyList<OverdueItem> FindOverdue(
+        IEnumerable<Item> items, IEnumerable<EventEntry> events, DateOnly today, IReadOnlyDictionary<string, int>? timesMoved = null) =>
+        FindOverdue(items, today, timesMoved)
+            .Concat(FindOverdueEvents(events, today, timesMoved))
+            .OrderBy(o => o.Day, StringComparer.Ordinal)
+            .ThenBy(o => o.IsEvent ? 0 : 1)
+            .ThenBy(o => o.Content, StringComparer.Ordinal)
+            .ToList();
 
     /// <summary>Today, or the next working day when today is a day off.</summary>
     public static DateOnly FirstDay(DateOnly today, Func<DateOnly, bool> isDayOff) => NextWorkingDay(today, isDayOff);

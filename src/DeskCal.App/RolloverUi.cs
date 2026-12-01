@@ -24,13 +24,20 @@ internal sealed record RolloverHost(
 internal static class RolloverWindow
 {
     private static Window? _open;
+    private static Action? _openRefresh;
 
     public static void ShowOrActivate(RolloverHost host)
     {
-        if (_open is not null) { _open.Activate(); return; }
-        var win = Build(host, out _);
+        if (_open is not null)
+        {
+            _openRefresh?.Invoke();
+            _open.Activate();
+            return;
+        }
+        var win = Build(host, out var refresh);
         _open = win;
-        win.Closed += (_, _) => _open = null;
+        _openRefresh = refresh;
+        win.Closed += (_, _) => { _open = null; _openRefresh = null; };
         win.Show();
         win.Activate();
     }
@@ -82,7 +89,16 @@ internal static class RolloverWindow
                 var picker = new DatePicker { SelectedDate = target.SelectedDate ?? to.ToDateTime(TimeOnly.MinValue), Width = 126, VerticalAlignment = VerticalAlignment.Center };
                 var title = new TextBlock { Text = o.Content, TextWrapping = TextWrapping.Wrap, FontSize = 13.5, FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush };
                 CountdownCalc.TryParseDate(o.Day, out var day);
-                var detail = new TextBlock { Text = $"{day:M월 d일} ({AiText.Dow[(int)day.DayOfWeek]}) 의 할 일 · {o.DaysLate}일 지남", Foreground = ModernUi.MutedBrush, FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) };
+                string kindDetail = o.IsEvent
+                    ? (o.TimeLabel is { } tl ? $" {tl}" : " 종일") + " 일정"
+                    : " 의 할 일";
+                var detail = new TextBlock { Text = $"{day:M월 d일} ({AiText.Dow[(int)day.DayOfWeek]}){kindDetail} · {o.DaysLate}일 지남", Foreground = ModernUi.MutedBrush, FontSize = 11.5, Margin = new Thickness(0, 2, 0, 0) };
+                var badge = ModernUi.Pill(
+                    o.IsEvent ? "일정" : "할 일",
+                    o.IsEvent ? ModernUi.AccentBrush : ModernUi.SuccessBrush,
+                    o.IsEvent ? ModernUi.AccentSoftBrush : ModernUi.SuccessSoftBrush);
+                badge.VerticalAlignment = VerticalAlignment.Top;
+                badge.Margin = new Thickness(0, 2, 10, 0);
                 var warn = new Border
                 {
                     Background = ModernUi.WarnSoftBrush, CornerRadius = new CornerRadius(6), Padding = new Thickness(8, 4, 8, 4), Margin = new Thickness(0, 6, 0, 0),
@@ -94,13 +110,13 @@ internal static class RolloverWindow
                     },
                 };
                 var body = new StackPanel { Children = { title, detail, warn }, Margin = new Thickness(0, 0, 12, 0) };
-                list.Children.Add(ModernUi.CheckCardRow(check, body, right: picker));
+                list.Children.Add(ModernUi.CheckCardRow(check, body, badge: badge, right: picker));
                 check.Click += (_, _) => UpdateButtons();
                 rows.Add(new Row { Item = o, Check = check, To = picker });
             }
             summary.Text = overdue.Count == 0
-                ? $"지난 {RolloverPlanner.LookbackDays}일 안에 끝내지 못한 할 일이 없습니다."
-                : $"끝내지 못한 할 일 {overdue.Count}개 (지난 {RolloverPlanner.LookbackDays}일, 오래된 순). 옮길 것만 체크하고 날짜는 바꿀 수 있습니다.";
+                ? $"지난 {RolloverPlanner.LookbackDays}일 안에 끝내지 못한 일정이나 할 일이 없습니다."
+                : $"끝내지 못한 일정·할 일 {overdue.Count}건 (지난 {RolloverPlanner.LookbackDays}일, 오래된 순). 옮길 것만 체크하고 날짜는 바꿀 수 있습니다.";
             UpdateButtons();
         }
         refresh = Refresh;
@@ -156,7 +172,7 @@ internal static class RolloverWindow
 
         var close = ModernUi.SecondaryBtn("닫기", (_, _) => win.Close());
         var footer = ModernUi.ActionFooter([moveBtn, undoBtn], close);
-        var header = ModernUi.Header(ModernUi.Icons.Rollover, "미완료 정리", "지난 날의 미완료 할 일을 오늘이나 다음 업무일로 옮깁니다 (반복·D-day 항목 제외)");
+        var header = ModernUi.Header(ModernUi.Icons.Rollover, "미완료 정리", "지난 날의 미완료 일정·할 일을 오늘이나 다음 업무일로 옮깁니다 (반복·D-day 항목 제외)");
         win.Content = ModernUi.PageShell(header, footer, ModernUi.ScrollBody(quickCard, summary, list, status));
         win.Loaded += (_, _) => Refresh();
         return win;
