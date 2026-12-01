@@ -334,7 +334,7 @@ internal static class TagEditDialog
     private static readonly string[] QuickIcons =
     [
         "", "💻", "🖥️", "⌨️", "🛠️", "⚙️", "🐛", "🚀", "🤖",
-        "💼", "🤝", "🌿", "🏃", "🏠", "📚", "📖", "📝", "🎯", "🎸", "✈️", "💡", "💰", "❤️",
+        "💼", "📊", "📋", "📁", "🤝", "🌿", "🏃", "🏠", "📚", "📖", "📝", "🎯", "🎸", "✈️", "💡", "💰", "❤️",
     ];
 
     public static Tag? Show(Window? owner, TagRepository repo, Tag? existing = null)
