@@ -24,6 +24,7 @@ public partial class App : System.Windows.Application
 
     private KoreanDays _days = new();
     private ReminderService? _reminderService;
+    private BugiSchedulePusher? _bugiSchedule;
 
     private const string ShowSignalName = "Local\\M-DeskCal-Show";
     private EventWaitHandle? _showSignal;
@@ -303,6 +304,15 @@ public partial class App : System.Windows.Application
             _board.RemindersChanged += _reminderService.Reschedule;
             _reminderService.Start();
         }
+
+        // deskPet_Bugi: share today's and tomorrow's schedule so Bugi can talk and move along with it (titles/tags withheld while locked)
+        var bugiWatch = new ChangeWatch(db);
+        _bugiSchedule = new BugiSchedulePusher(
+            () => _board.Settings.BugiSchedule,
+            () => bugiWatch.Fingerprint() + "|" + _board.Settings.BugiScheduleTitles + "|" + _board.ContentHidden,
+            () => BugiSchedule.BuildJson(BugiSchedule.Collect(events, items, _tagRepo!, _countdowns!, isDayOff, DateTime.Now,
+                _board.Settings.BugiScheduleTitles && !_board.ContentHidden, !_board.ContentHidden)));
+        _bugiSchedule.Start();
 
         UpdateCards();
         _trayDay = DateTime.Today;
@@ -1498,6 +1508,7 @@ public partial class App : System.Windows.Application
         _showSignal?.Dispose();
         if (_tray is not null) { _tray.Visible = false; _tray.Dispose(); }
         _reminderService?.Dispose();
+        _bugiSchedule?.Dispose();
         _singleInstance?.Dispose();
         base.OnExit(e);
     }

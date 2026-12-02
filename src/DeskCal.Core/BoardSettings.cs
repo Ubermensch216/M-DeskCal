@@ -70,6 +70,10 @@ public sealed record BoardSettings
     public bool ReminderSound { get; init; } = true;
     /// <summary>Forward fired calendar reminders to deskPet_Bugi via its local HTTP API.</summary>
     public bool BugiAlert { get; init; } = true;
+    /// <summary>Share today's and tomorrow's events and to-dos with deskPet_Bugi (local API PUT /api/schedule) so it can talk and move along with them.</summary>
+    public bool BugiSchedule { get; init; } = true;
+    /// <summary>Include titles in what is shared with Bugi (off: times and #tags only). Titles and tags are never shared while the content lock hides the board.</summary>
+    public bool BugiScheduleTitles { get; init; } = true;
 
     // ---- layout ----
     public DisplayMode Mode { get; init; } = DisplayMode.FixedMonth;

@@ -31,6 +31,8 @@ public sealed class BoardSettingsStore(SettingsStore store)
             CompleteSound = store.GetBool(Prefix + "complete_sound", d.CompleteSound),
             ReminderSound = store.GetBool(Prefix + "reminder_sound", d.ReminderSound),
             BugiAlert = store.GetBool(Prefix + "bugi_alert", d.BugiAlert),
+            BugiSchedule = store.GetBool(Prefix + "bugi_schedule", d.BugiSchedule),
+            BugiScheduleTitles = store.GetBool(Prefix + "bugi_schedule_titles", d.BugiScheduleTitles),
             Mode = Enum(store, "mode", d.Mode),
             FirstDayOfWeek = Enum(store, "first_dow", d.FirstDayOfWeek),
             MaxRows = store.GetInt(Prefix + "max_rows", d.MaxRows),
@@ -75,6 +77,8 @@ public sealed class BoardSettingsStore(SettingsStore store)
         store.SetBool(Prefix + "complete_sound", s.CompleteSound);
         store.SetBool(Prefix + "reminder_sound", s.ReminderSound);
         store.SetBool(Prefix + "bugi_alert", s.BugiAlert);
+        store.SetBool(Prefix + "bugi_schedule", s.BugiSchedule);
+        store.SetBool(Prefix + "bugi_schedule_titles", s.BugiScheduleTitles);
         store.SetString(Prefix + "mode", s.Mode.ToString());
         store.SetString(Prefix + "first_dow", s.FirstDayOfWeek.ToString());
         store.SetInt(Prefix + "max_rows", s.MaxRows);

@@ -102,6 +102,7 @@ internal static class DevHarness
             ItemOptionChecks(board, items, settings, countdowns, today, dir, report);
 
             EventEditorSelfTests(series, events, reminders, countdowns, settings, today, dir, report);
+            BugiScheduleSelfTests(items, events, days, today, dir, report);
             SearchHistoryCountdownChecks(board, items, search, history, countdowns, today, dir, report);
             ExchangeChecks(exchange, dir, report);
             Milestone9Checks(board, items, events, days, notes, history, timetable, settings, exchange, dir, report);
@@ -456,6 +457,33 @@ internal static class DevHarness
             new ReminderMessage("c", ReminderOwner.Item, "i", "점심 약속 12:00", today, null, now, 0, null, false),
         ]);
         RenderWindow(win, Path.Combine(dir, "m5-reminder-popup.png"), keepOpen: false);
+    }
+
+    /// <summary>What is shared with deskPet_Bugi: today's and tomorrow's events (repeats expanded) and to-dos; no titles when asked.</summary>
+    private static void BugiScheduleSelfTests(ItemRepository items, EventRepository events, KoreanDays days, DateOnly today, string dir, StringBuilder report)
+    {
+        var occ = EventOccurrences.Expand(events.GetAllActive(), events.GetExceptions(), today, today.AddDays(1), days.Holidays.IsDayOff);
+        var todos = items.GetRange(today.ToString("yyyy-MM-dd"), today.AddDays(1).ToString("yyyy-MM-dd")).Where(i => i.Kind == ItemKind.Todo).ToList();
+        var noTags = new Dictionary<string, List<Tag>>();
+        var now = DateTime.Now;
+        string withTitles = BugiSchedule.BuildJson(new BugiSchedule.Input(today, now, occ, noTags, todos, noTags, [("시험", 3)], true, true));
+        string noTitles = BugiSchedule.BuildJson(new BugiSchedule.Input(today, now, occ, noTags, todos, noTags, [("시험", 3)], false, false));
+        using var a = System.Text.Json.JsonDocument.Parse(withTitles);
+        using var b = System.Text.Json.JsonDocument.Parse(noTitles);
+        var ea = a.RootElement.GetProperty("events").EnumerateArray().ToList();
+        var eb = b.RootElement.GetProperty("events").EnumerateArray().ToList();
+        int expected = occ.Sum(o => (o.CoversDay(today) ? 1 : 0) + (o.CoversDay(today.AddDays(1)) ? 1 : 0)) + todos.Count;
+        bool dates = ea.All(e => e.GetProperty("date").GetString() == today.ToString("yyyy-MM-dd") || e.GetProperty("date").GetString() == today.AddDays(1).ToString("yyyy-MM-dd"));
+        bool timed = ea.Where(e => e.TryGetProperty("start", out _)).All(e => e.GetProperty("start").GetString()!.Length == 5 && !e.GetProperty("allDay").GetBoolean());
+        bool titled = ea.Any(e => e.GetProperty("title").GetString()!.Length > 0) || ea.Count == 0;
+        bool hidden = eb.All(e => e.GetProperty("title").GetString() == "") && !b.RootElement.GetProperty("titles").GetBoolean()
+            && b.RootElement.GetProperty("countdowns")[0].GetProperty("title").GetString() == "" && b.RootElement.GetProperty("countdowns")[0].GetProperty("days").GetInt32() == 3;
+        bool noBody = !withTitles.Contains("\"body\"") && occ.Where(o => o.Event.Body.Length > 3).All(o => !withTitles.Contains(o.Event.Body));
+        bool ok = ea.Count == expected && dates && timed && titled && hidden && noBody;
+        File.WriteAllText(Path.Combine(dir, "bugi-schedule.json"), withTitles, new UTF8Encoding(false));   // deskPet_Bugi --selftest can PUT this (BUGI_SCHEDULE_SAMPLE)
+        report.AppendLine($"{(ok ? "PASS" : "FAIL")}: Bugi schedule share (events={ea.Count}/{expected}, dates={dates}, timed={timed}, titles={titled}, withheld={hidden}, noBody={noBody})");
+        bool title = BugiSchedule.Title("  첫 줄  \r\n둘째 줄") == "첫 줄" && BugiSchedule.Title(new string('가', 150)).Length == BugiSchedule.MaxTitle;
+        report.AppendLine($"{(title ? "PASS" : "FAIL")}: Bugi schedule titles keep the first line, at most {BugiSchedule.MaxTitle} chars");
     }
 
     private static string RecurrenceExpanderDow(DateOnly d) => new[] { "SU", "MO", "TU", "WE", "TH", "FR", "SA" }[(int)d.DayOfWeek];
