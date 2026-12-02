@@ -124,7 +124,11 @@ public static class CalendarFolderLayout
 
     public static string FormatText => $"{{\n  \"format\": \"M-DeskCal-sync\",\n  \"version\": {FormatVersion}\n}}\n";
 
-    public const string ReadmeText = """
+    /// <remarks>
+    /// Always LF (docs/SYNC_FORMAT.md): a raw string literal takes its line ends from the source file, which git checks out as CRLF
+    /// where core.autocrlf is on, and devices built from different checkouts would then keep rewriting each other's README.
+    /// </remarks>
+    public static readonly string ReadmeText = """
         # M-DeskCal 캘린더 동기화 폴더
 
         이 폴더는 M-DeskCal 이 관리합니다. 여러 컴퓨터의 M-DeskCal 이 이 폴더를 통해 같은 달력을 씁니다.
@@ -146,7 +150,7 @@ public static class CalendarFolderLayout
         - 창 위치·표시 설정·AI 설정·잠금 비밀번호는 컴퓨터마다 따로이며 여기에 올라오지 않습니다.
         - 일정 내용이 그대로 들어 있으니 이 저장소는 **비공개**로 두세요.
 
-        """;
+        """.ReplaceLineEndings("\n");
 }
 
 /// <summary>
