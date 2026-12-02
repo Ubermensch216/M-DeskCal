@@ -21,6 +21,7 @@ public sealed record SnapshotApplyResult(IReadOnlySet<string> Done, IReadOnlySet
 /// </summary>
 public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidaysPath)
 {
+    public string HolidaysPath => holidaysPath;
     public const string Items = "items", Events = "events", Countdowns = "countdowns", Notes = "notes", Series = "series", Tags = "tags";
     public const string Timetable = "timetable", Holidays = "holidays";
     public static readonly string[] Folders = [Items, Events, Countdowns, Notes, Series, Tags];
@@ -735,22 +736,38 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
     /// </summary>
     public static void WriteFileAtomic(string path, string text)
     {
+        var utf8 = new UTF8Encoding(false);
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
         Directory.CreateDirectory(dir);
         string temp = Path.Combine(dir, "." + Path.GetFileName(path) + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp");
         try
         {
-            File.WriteAllText(temp, text, new UTF8Encoding(false));
+            File.WriteAllText(temp, text, utf8);
             for (int attempt = 0; ; attempt++)
             {
                 try { File.Move(temp, path, overwrite: true); return; }
-                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException && attempt < 8)
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException)
                 {
-                    Thread.Sleep(25 * (attempt + 1));       // 25 ms … 200 ms, under a second in all
+                    TryClearReadOnly(path);
+                    if (attempt < 8) { Thread.Sleep(25 * (attempt + 1)); continue; }       // 25 ms … 200 ms, under a second in all
+                    // Windows Defender / search indexer may block atomic MoveFile overwrite; fall back to overwriting in place.
+                    File.WriteAllText(path, text, utf8);
+                    return;
                 }
             }
         }
         finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+    }
+
+    private static void TryClearReadOnly(string path)
+    {
+        try
+        {
+            if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, File.GetAttributes(path) & ~FileAttributes.ReadOnly);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static SqliteCommand Cmd(SqliteConnection c, SqliteTransaction tx, string sql, params (string, object?)[] p)

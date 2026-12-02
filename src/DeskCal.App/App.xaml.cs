@@ -51,9 +51,19 @@ public partial class App : System.Windows.Application
     private GitSyncCoordinator? _gitSync;
     private DateTime _lastResumeUtc;
     private bool _gitPendingNetworkRetry;
-    private System.Windows.Threading.DispatcherTimer? _quickSyncTimer;
+    private ChangeWatch? _changeWatch;
+    private FileSystemWatcher? _dbWatcher;
+    private System.Windows.Threading.DispatcherTimer? _quickSyncTimer, _immediateSyncTimer;
     private readonly QuickSyncGate _quickGate = new();
+    private readonly QuickSyncGate _calDavGate = new();
+    private string? _calDavFpBeforeRun;
     private DateTime _quickBackoffUntil = DateTime.MinValue;
+    private DateTime _calDavBackoffUntil = DateTime.MinValue;
+    private DateTime? _immediateBurstStartUtc;
+    private bool _immediateSyncChecking, _immediateSyncPending, _exiting;
+    private int _gitSkippedRetries;
+    private static readonly TimeSpan ImmediateSyncDebounce = TimeSpan.FromMilliseconds(1500);
+    private static readonly TimeSpan ImmediateSyncMaxBurst = TimeSpan.FromSeconds(5);
     private bool _systemNetworkHooksAttached;
     private McpAccess? _mcpAccess;
     private McpRepository? _mcpRepo;
@@ -382,6 +392,8 @@ public partial class App : System.Windows.Application
         _lock!.Hidden = locked;
         if (locked)
             foreach (var w in Windows.OfType<Window>().Where(w => w is SearchWindow or NotesWindow or TimetableWindow or CountdownWindow).ToList()) w.Close();
+        else
+            ScheduleImmediateSync();
         UpdateCards();
     }
 
@@ -569,12 +581,59 @@ public partial class App : System.Windows.Application
     {
         StartMaintenance();
         StartAiWork();
-        _sync!.StateChanged += UpdateHeaderSyncRunning;
+
+        _changeWatch = new ChangeWatch(_db!, HolidaysPath);
+        try
+        {
+            _quickGate.MarkSynced(_changeWatch.Fingerprint());
+            _calDavGate.MarkSynced(_changeWatch.EventFingerprint());
+        }
+        catch (Exception ex) { AppLog.Write("quick sync init: " + ex.Message); }
+
+        _sync!.StateChanged += () =>
+        {
+            UpdateHeaderSyncRunning();
+            if (_sync.Running && _changeWatch is not null)
+            {
+                try { _calDavFpBeforeRun = _changeWatch.EventFingerprint(); }
+                catch { _calDavFpBeforeRun = null; }
+            }
+        };
         _sync.Finished += (account, report, error) =>
         {
             if (report?.ChangedLocal == true) AfterImport();
             if (!_headerSyncActive) _board?.SetSyncResult(BuildCalDavBadge(account.Name, report, error));
             if (error is not null && _syncUserVisible) _tray?.ShowBalloonTip(5000, "외부 캘린더 동기화", error, Forms.ToolTipIcon.Warning);
+
+            if (_changeWatch is not null)
+            {
+                if (account.TwoWay)
+                {
+                    if (error is null && report is not null && report.Errors.Count == 0)
+                    {
+                        _calDavBackoffUntil = DateTime.MinValue;
+                        try
+                        {
+                            string nowEvFp = _changeWatch.EventFingerprint();
+                            if (!report.ChangedLocal && report.Deferred == 0 && _calDavFpBeforeRun is { } beforeFp)
+                            {
+                                _calDavGate.MarkSynced(beforeFp);
+                                if (nowEvFp != beforeFp) ScheduleImmediateSync();
+                            }
+                            else
+                            {
+                                _calDavGate.MarkSynced(nowEvFp);
+                            }
+                        }
+                        catch (Exception ex) { AppLog.Write("caldav quick sync: " + ex.Message); }
+                    }
+                    else if (error is not null)
+                    {
+                        _calDavBackoffUntil = DateTime.UtcNow.AddMinutes(5);
+                    }
+                }
+                if (report?.ChangedLocal == true) ScheduleImmediateSync();
+            }
         };
 
         // sync a little after start-up, then at the chosen interval
@@ -598,6 +657,34 @@ public partial class App : System.Windows.Application
             if (report?.ChangedLocal == true) AfterImport();
             if (!_headerSyncActive) _board?.SetSyncResult(BuildGitBadge(report, error));
             if (error is not null && _gitUserVisible) _tray?.ShowBalloonTip(5000, "Git 동기화", error, Forms.ToolTipIcon.Warning);
+
+            if (error is null)
+            {
+                _quickBackoffUntil = DateTime.MinValue;
+                try
+                {
+                    string nowFp = _changeWatch.Fingerprint();
+                    if (report?.Skipped > 0 && _gitSkippedRetries < 2)
+                    {
+                        _gitSkippedRetries++;
+                        ScheduleImmediateSync();
+                    }
+                    else
+                    {
+                        _gitSkippedRetries = 0;
+                        string syncedFp = report?.SyncedFingerprint ?? nowFp;
+                        _quickGate.MarkSynced(syncedFp);
+                        if (nowFp != syncedFp || report?.ChangedLocal == true)
+                            ScheduleImmediateSync();
+                    }
+                }
+                catch (Exception ex) { AppLog.Write("quick sync: " + ex.Message); }
+            }
+            else
+            {
+                _gitSkippedRetries = 0;
+                _quickBackoffUntil = DateTime.UtcNow.AddMinutes(5);           // offline or failing: leave it to the interval for a while
+            }
         };
         _gitTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         _gitTimer.Tick += async (_, _) =>
@@ -627,30 +714,20 @@ public partial class App : System.Windows.Application
         };
         _gitTimer.Start();
 
-        // Quick sync: shortly after local edits (also those made through the MCP server) rather than only at the interval, so a phone
-        // sharing the repository sees them within a minute or two. Looks every 30 s; syncs once the edits have stopped (QuickSyncGate).
-        var changeWatch = new ChangeWatch(_db!);
-        _gitSync.Finished += (_, error) =>
+        // Immediate sync on local CRUD (including edits made through the MCP server or holidays.json):
+        // watch the SQLite DB/WAL files and debounce briefly (~1.5 s) so multi-step edits coalesce into one immediate sync.
+        _immediateSyncTimer = new System.Windows.Threading.DispatcherTimer { Interval = ImmediateSyncDebounce };
+        _immediateSyncTimer.Tick += async (_, _) =>
         {
-            if (error is null) { try { _quickGate.MarkSynced(changeWatch.Fingerprint()); } catch (Exception ex) { AppLog.Write("quick sync: " + ex.Message); } }
-            else _quickBackoffUntil = DateTime.UtcNow.AddMinutes(5);           // offline or failing: leave it to the interval for a while
+            _immediateSyncTimer.Stop();
+            _immediateBurstStartUtc = null;
+            await TryImmediateSyncAsync();
         };
+        StartDbWatcher();
+
+        // Fallback safety net: check every 30 s in case a filesystem notification was dropped or a sync deferred.
         _quickSyncTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        _quickSyncTimer.Tick += async (_, _) =>
-        {
-            int minutes = _gitSync.Config.IntervalMinutes;
-            if (minutes <= 0 || !_gitSync.Configured || _gitSync.Running || (_board?.ContentHidden ?? false)) return;
-            string fingerprint;
-            try { fingerprint = changeWatch.Fingerprint(); }
-            catch (Exception ex) { AppLog.Write("quick sync: " + ex.Message); return; }
-            if (!_quickGate.Observe(fingerprint) || DateTime.UtcNow < _quickBackoffUntil) return;
-            if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
-            _gitTimer.Stop();                                                   // the interval counts again from this sync
-            _gitTimer.Interval = TimeSpan.FromMinutes(minutes);
-            _gitTimer.Start();
-            _gitUserVisible = false;
-            await _gitSync.RunAsync(userInitiated: false);
-        };
+        _quickSyncTimer.Tick += async (_, _) => await TryImmediateSyncAsync();
         _quickSyncTimer.Start();
 
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
@@ -794,6 +871,142 @@ public partial class App : System.Windows.Application
         {
             _headerSyncActive = false;
             UpdateHeaderSyncRunning();
+            if (_immediateSyncPending) { _immediateSyncPending = false; ScheduleImmediateSync(); }
+        }
+    }
+
+    private void StartDbWatcher()
+    {
+        if (_db is null) return;
+        try
+        {
+            string fullDb = Path.GetFullPath(_db.Path);
+            string? dir = Path.GetDirectoryName(fullDb);
+            if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return;
+
+            string dbName = Path.GetFileName(fullDb);
+            string walName = dbName + "-wal";
+            string holidaysName = Path.GetFileName(HolidaysPath);
+            bool watchHolidays = string.Equals(dir, Path.GetDirectoryName(Path.GetFullPath(HolidaysPath)), StringComparison.OrdinalIgnoreCase);
+
+            bool Matches(string? name) =>
+                name is not null && (
+                    string.Equals(name, dbName, StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(name, walName, StringComparison.OrdinalIgnoreCase) ||
+                    (watchHolidays && string.Equals(name, holidaysName, StringComparison.OrdinalIgnoreCase)));
+
+            void Notify(string? name)
+            {
+                if (_exiting || !Matches(name)) return;
+                Dispatcher.BeginInvoke(() => ScheduleImmediateSync());
+            }
+
+            var watcher = new FileSystemWatcher(dir)
+            {
+                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
+                IncludeSubdirectories = false,
+            };
+            watcher.Changed += (_, e) => Notify(e.Name);
+            watcher.Created += (_, e) => Notify(e.Name);
+            watcher.Renamed += (_, e) => Notify(e.Name);
+            watcher.Error += (_, _) => { if (!_exiting) Dispatcher.BeginInvoke(() => ScheduleImmediateSync()); };
+            watcher.EnableRaisingEvents = true;
+            _dbWatcher = watcher;
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write("db watcher: " + ex.Message);
+        }
+    }
+
+    private void ScheduleImmediateSync(TimeSpan? delay = null)
+    {
+        if (_immediateSyncTimer is null || _exiting) return;
+        var wait = delay ?? ImmediateSyncDebounce;
+        var now = DateTime.UtcNow;
+        if (delay is null && _immediateBurstStartUtc is { } started)
+        {
+            var remaining = ImmediateSyncMaxBurst - (now - started);
+            if (remaining <= TimeSpan.Zero) return;
+            if (remaining < wait) wait = remaining;
+        }
+        else
+        {
+            _immediateBurstStartUtc = now;
+        }
+        _immediateSyncTimer.Stop();
+        _immediateSyncTimer.Interval = wait;
+        _immediateSyncTimer.Start();
+    }
+
+    private async Task TryImmediateSyncAsync()
+    {
+        if (_exiting || _changeWatch is null || (_board?.ContentHidden ?? false)) return;
+        if (_immediateSyncChecking || _headerSyncActive)
+        {
+            _immediateSyncPending = true;
+            return;
+        }
+
+        var sinceResume = DateTime.UtcNow - _lastResumeUtc;
+        if (sinceResume < TimeSpan.FromSeconds(20))
+        {
+            ScheduleImmediateSync(TimeSpan.FromSeconds(Math.Ceiling(20 - sinceResume.TotalSeconds) + 1));
+            return;
+        }
+
+        _immediateSyncChecking = true;
+        try
+        {
+            int gitMinutes = _gitSync?.Config.IntervalMinutes ?? 0;
+            if (gitMinutes > 0 && _gitSync is { Configured: true, Running: false } && DateTime.UtcNow >= _quickBackoffUntil)
+            {
+                string? fp = null;
+                try { fp = _changeWatch.Fingerprint(); }
+                catch (Exception ex) { AppLog.Write("quick sync: " + ex.Message); }
+
+                if (fp is not null && _quickGate.IsDirty(fp))
+                {
+                    if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
+                    {
+                        _gitPendingNetworkRetry = true;
+                    }
+                    else
+                    {
+                        _gitTimer?.Stop();
+                        if (_gitTimer is not null) { _gitTimer.Interval = TimeSpan.FromMinutes(gitMinutes); _gitTimer.Start(); }
+                        _gitUserVisible = false;
+                        await _gitSync.RunAsync(userInitiated: false);
+                    }
+                }
+            }
+
+            int calMinutes = _sync?.IntervalMinutes ?? 0;
+            if (calMinutes > 0 && _sync is { Running: false } && DateTime.UtcNow >= _calDavBackoffUntil
+                && _sync.Accounts.ListAccounts().Any(a => a.Enabled && a.TwoWay))
+            {
+                string? evFp = null;
+                try { evFp = _changeWatch.EventFingerprint(); }
+                catch (Exception ex) { AppLog.Write("caldav quick sync: " + ex.Message); }
+
+                if (evFp is not null && _calDavGate.IsDirty(evFp)
+                    && System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable())
+                {
+                    _syncTimer?.Stop();
+                    if (_syncTimer is not null) { _syncTimer.Interval = TimeSpan.FromMinutes(calMinutes); _syncTimer.Start(); }
+                    _syncUserVisible = false;
+                    await _sync.RunTwoWayAsync();
+                }
+            }
+        }
+        finally
+        {
+            _immediateSyncChecking = false;
+            if (_immediateSyncPending)
+            {
+                _immediateSyncPending = false;
+                ScheduleImmediateSync();
+            }
         }
     }
 
@@ -955,6 +1168,7 @@ public partial class App : System.Windows.Application
         var r = HolidayOverrideFile.Load(HolidaysPath);
         _days = new KoreanDays(r.Overrides);
         _board!.SetCalendar(_days);
+        ScheduleImmediateSync();
         System.Windows.MessageBox.Show(
             r.Errors.Count == 0 ? $"사용자 휴일 {r.Overrides.Count}건을 적용했습니다."
                                 : $"{r.Overrides.Count}건 적용, 문제 {r.Errors.Count}건:\n\n" + string.Join("\n", r.Errors),
@@ -1249,25 +1463,34 @@ public partial class App : System.Windows.Application
         if (!e.IsAvailable) return;
         Dispatcher.BeginInvoke(() =>
         {
-            if (!_gitPendingNetworkRetry || _gitSync is null || _gitTimer is null || !_gitSync.Configured || _gitSync.Running) return;
-            _gitTimer.Stop();
-            _gitTimer.Interval = TimeSpan.FromSeconds(5);
-            _gitTimer.Start();
+            _quickBackoffUntil = DateTime.MinValue;
+            _calDavBackoffUntil = DateTime.MinValue;
+            if (_gitPendingNetworkRetry && _gitSync is { Configured: true, Running: false } && _gitTimer is not null)
+            {
+                _gitTimer.Stop();
+                _gitTimer.Interval = TimeSpan.FromSeconds(5);
+                _gitTimer.Start();
+            }
+            ScheduleImmediateSync(TimeSpan.FromSeconds(5));
         });
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        _exiting = true;
         if (_systemNetworkHooksAttached)
         {
             Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged;
             _systemNetworkHooksAttached = false;
         }
+        _dbWatcher?.Dispose();
+        _dbWatcher = null;
         _trayTimer?.Stop();
         _syncTimer?.Stop();
         _gitTimer?.Stop();
         _quickSyncTimer?.Stop();
+        _immediateSyncTimer?.Stop();
         _maintTimer?.Stop();
         _mcpTimer?.Stop();
         _hotkeys?.Dispose();

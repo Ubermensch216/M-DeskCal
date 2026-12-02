@@ -1039,7 +1039,7 @@ internal sealed class SettingsWindow : Window
             urlNote,
             RowCustom("폴더", "저장소 안에서 캘린더가 쓰는 폴더. 다른 폴더는 건드리지 않습니다", folder),
             folderNote,
-            RowCombo("자동 동기화", "프로그램이 켜진 동안 이 간격으로 받고 올립니다 (켤 때도 한 번)",
+            RowCombo("자동 동기화", "일정·할 일 등 데이터가 바뀌면 즉시 동기화하며, 프로그램이 켜진 동안 이 간격으로도 변경 사항을 확인합니다 (켤 때도 한 번)",
                 [("끔", 0), ("5분", 5), ("15분", 15), ("30분", 30), ("1시간", 60)], () => Cur().IntervalMinutes, v => Change(c => c with { IntervalMinutes = v })),
             RowLink("지금 동기화", "받아서 합치고 올립니다. 이 컴퓨터의 내용을 바꾸기 전에는 데이터 폴더의 backup 에 복사본을 남깁니다", "실행", () => _ = Run()),
             RowCustom("마지막 결과", null, status),

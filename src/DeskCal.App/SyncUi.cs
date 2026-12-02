@@ -74,6 +74,11 @@ internal sealed class SyncCoordinator(DeskCalDb db, IClock clock, Func<DateOnly,
     {
         foreach (var a in Accounts.ListAccounts().Where(a => a.Enabled)) await RunAsync(a);
     }
+
+    public async Task RunTwoWayAsync()
+    {
+        foreach (var a in Accounts.ListAccounts().Where(a => a.Enabled && a.TwoWay)) await RunAsync(a);
+    }
 }
 
 /// <summary>Set up the calendar server connection, test it and sync now.</summary>
@@ -118,7 +123,7 @@ internal static class SyncWindow
         form.Children.Add(enabled);
         form.Children.Add(Field("자동 동기화 주기", interval));
         form.Children.Add(twoWay);
-        form.Children.Add(Hint("꺼 두면 서버 → 이 프로그램으로 받기만 합니다 (서버는 절대 바뀌지 않음). 켜도 다른 프로그램이 만든 일정은 서버에서 고치거나 지우지 않고, 양쪽이 모두 바뀐 일정은 서버 내용을 적용하며 이쪽 내용을 '[충돌]' 일정으로 남깁니다."));
+        form.Children.Add(Hint("꺼 두면 서버 → 이 프로그램으로 받기만 합니다 (서버는 절대 바뀌지 않음). 자동 동기화와 양방향을 모두 켜 두면 일정이 바뀔 때 즉시 서버에 반영합니다. 다른 프로그램이 만든 일정은 서버에서 고치거나 지우지 않고, 양쪽이 모두 바뀐 일정은 서버 내용을 적용하며 이쪽 내용을 '[충돌]' 일정으로 남깁니다."));
 
         SyncAccount? Save()
         {

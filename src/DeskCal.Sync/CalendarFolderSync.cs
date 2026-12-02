@@ -24,6 +24,9 @@ public sealed record GitSyncReport(
     int Received, int RemovedHere, int Sent, int RemovedThere, int Conflicts, int Skipped, bool HolidaysChanged, bool Pushed,
     IReadOnlyList<string> Warnings)
 {
+    /// <summary>Local fingerprint captured after merging/applying remote changes and before pushing, so edits made during push are not missed.</summary>
+    public string? SyncedFingerprint { get; init; }
+
     public bool ChangedLocal => Received > 0 || RemovedHere > 0 || HolidaysChanged;
 
     public string Summary()
@@ -219,6 +222,8 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
         }
 
         // this device, and what both agreed on last time
+        var watch = new ChangeWatch(db, snapshot.HolidaysPath);
+        string fpBeforeCollect = watch.Fingerprint();
         var local = snapshot.Collect();
         var baseState = BaseStore.Load(o.BaseFile, o.RemoteId, folder.Branch, o.Folder);
         var localDocs = local.Docs.Where(kv => !unreadable.Contains(kv.Key)).ToDictionary();
@@ -228,10 +233,12 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
 
         // into the database
         SnapshotApplyResult applied = new(new HashSet<string>(), new HashSet<string>(), false);
+        string syncedFingerprint = fpBeforeCollect;
         if (plan.ChangesLocal)
         {
             Backup(o.BackupDir);
             applied = snapshot.Apply(plan.ApplyLocal, plan.DeleteLocal, localDocs.ToDictionary(kv => kv.Key, kv => kv.Value.Hash));
+            syncedFingerprint = watch.Fingerprint();
         }
 
         // into the folder
@@ -259,7 +266,7 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
 
         int received = plan.ApplyLocal.Count(d => applied.Done.Contains(d.Key)), removedHere = plan.DeleteLocal.Count(applied.Done.Contains);
         var report = new GitSyncReport(received, removedHere, plan.WriteRemote.Count, plan.DeleteRemote.Count, plan.Conflicts, applied.Skipped.Count,
-            applied.HolidaysChanged, false, warnings);
+            applied.HolidaysChanged, false, warnings) { SyncedFingerprint = syncedFingerprint };
         string branch = folder.Branch;
         return new Round(report, new FolderChanges(writes, deletes), () => BaseStore.Save(o.BaseFile, o.RemoteId, branch, o.Folder, agreed));
     }
