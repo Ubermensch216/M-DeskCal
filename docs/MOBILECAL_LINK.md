@@ -37,6 +37,7 @@
 | # | 날짜 | 요청 | 이유 | 상태 |
 |---|---|---|---|---|
 | R-1 | 2026-12-02 | D3 `GitHubApiFolder`: 생성자에서 `HttpClient`(주입), 저장소(owner/repo 또는 URL), 브랜치(생략 시 기본 브랜치), 폴더, 토큰, blob 캐시 폴더를 받게 해 주세요. 인증 실패(401·403 권한 없음)는 `GitException`으로 구분할 수 있게(예: `IsAuthError` 속성 또는 `Detail`에 상태 코드) 해 주세요. | 모바일 `SyncCoordinator`가 인증 실패 시 자동 동기화를 멈추고 토큰 재입력을 요청함(지금은 메시지에 "401"/"토큰"이 있는지로 판단). 연결 지점: M-MobileCal `src/MobileCal.App/Platforms/Android/GitHubTransport.cs` 한 줄 | ✅ 반영 (D3): `GitHubFolderOptions(..., Branch)`, `GitException.IsAuthError` |
+| R-2 | 2026-12-02 | **실제 GitHub에서 `GitHubApiFolder.FetchAsync`가 `NullReferenceException`으로 실패하고(안드로이드 크래시 로그: `GitHubApiFolder+<FetchAsync>d__14.MoveNext +0x2cd`), 그 뒤 같은 설정에서 "GitHub 응답이 너무 늦습니다"(시간 초과)가 반복됩니다.** 조건: 개인 비공개 저장소 `Memo`(폴더 `my_calendar_sync`는 아직 없음, 기본 브랜치 사용), fine-grained 토큰(Contents 읽기/쓰기), 안드로이드 에뮬레이터(API 36, net10.0-android)에서 `HttpClient` 1개 재사용·Timeout 2분. 인증은 통과함(401·404 단계는 지나감). 확인해 주세요: (1) `Json!`·`Str(...)`가 null일 수 있는 응답(빈 저장소, 브랜치 없음, 예상 밖 JSON) 처리, (2) 오류를 `GitException`으로 감싸 NRE가 밖으로 새지 않게, (3) 시간 초과가 어느 요청에서 나는지 구분되는 메시지(요청 주소·상태)를 `Detail`에 | 모바일은 `SyncCoordinator`가 모든 예외를 잡아 앱이 죽지는 않게 고쳤음(26개 테스트 통과). 실제 GitHub 첫 동기화가 막혀 있음 — 토큰은 사용자가 앱에만 입력했고 제게 없습니다. `tools/SyncProbe`로 사용자가 같은 저장소를 시험해 재현하는 것도 방법 | ✅ 반영 (2026-12-02): 아래 변경 기록 참고. 실제 GitHub에서의 원인은 재현하지 못했으므로 모바일에서 다시 시험 후 결과를 알려 주세요 |
 
 ## 5. 변경 기록 (M-DeskCal → M-MobileCal)
 
@@ -49,3 +50,5 @@
 | 2026-12-02 | D4: 패키지 0.1.0-beta.1을 `D:\Dev\packages`에 배포. 같은 버전 재배포는 NuGet 캐시 때문에 반영되지 않으므로 공유 코드가 바뀌면 `Version`을 올려 다시 배포 | 릴리스 빌드(`UseLocalDeskCal=false`)에서 사용 |
 | 2026-12-02 | D5: `ChangeWatch`(DB 변경 지문)·`QuickSyncGate`(편집이 멈추면 한 번 동기화) 추가, 데스크톱에 연결 | 모바일 "편집 후 동기화"에 그대로 쓸 수 있음(선택) |
 | 2026-12-02 | `CalendarSnapshot.WriteFileAtomic`: 파일 교체가 백신·색인기 때문에 잠깐 거부되면(Windows "Access denied") 최대 8번, 1초 안에서 다시 시도 | 동작 변화 없음. Android에서는 거의 해당 없지만 같은 코드가 들어감 (패키지 0.1.0-beta.1에 포함) |
+| 2026-12-02 | R-2: `GitHubApiFolder`가 모든 응답을 검증함 — 본문이 비었거나(`null`·`[]`·숫자 등) 예상 밖 JSON이면 `NullReferenceException` 대신 `GitException`(메시지에 어느 단계인지, `Detail`에 `METHOD 전체주소 → 상태코드 (ms)`와 본문 앞부분). 예상 못 한 예외도 모두 `GitException`으로 감쌈(`Detail`에 마지막 요청과 스택). 시간 초과 메시지에 요청 경로·경과 초, `Detail`에 전체 주소와 `HttpClient.Timeout`. 실패 응답의 `Detail`에도 요청 주소 포함. 토큰은 어디에도 넣지 않음. 폴더 목록이 예상과 다르면(`tree` 배열 없음) 빈 폴더로 읽음 | `GitException.Detail`을 화면에 보여 주면 원인을 바로 확인 가능. 앱 크래시 방지는 모바일 쪽 catch가 이미 있으므로 그대로 두세요 |
+| 2026-12-02 | R-3(모바일 실측): zipball은 폴더가 아니라 **저장소 전체**를 받아 큰 저장소에서 시간 초과. `GitHubApiFolder`: zip은 받을 파일이 40개 넘고 저장소 크기(`size`)가 20 MB 이하일 때만 쓰고, 그 외에는 파일을 **동시에 8개씩** 받음. `GitHubApiFolder.Progress`(`IProgress<string>`) 추가 — "파일 받는 중 12/130" 등 | 모바일 화면에 진행 메시지를 연결할 수 있음. HttpClient.Timeout은 요청 하나 기준이므로 2분이면 충분 |

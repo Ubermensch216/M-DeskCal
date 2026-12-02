@@ -47,8 +47,12 @@ public sealed record GitHubFolderOptions(GitHubRepo Repo, string Folder, string 
 /// </summary>
 public sealed class GitHubApiFolder : ICalendarFolderRemote
 {
-    /// <summary>Above this many files to download, the whole tip is fetched as one zip archive instead of one request per file.</summary>
+    /// <summary>Above this many files to download, the whole tip may be fetched as one zip archive instead of one request per file...</summary>
     internal const int ZipThreshold = 40;
+    /// <summary>...but only when the repository is small (its size in KB as GitHub reports it): a zip holds the WHOLE repository, not just the calendar folder.</summary>
+    internal const long ZipMaxRepoKb = 20 * 1024;
+    /// <summary>Files fetched at the same time.</summary>
+    internal const int Concurrency = 8;
     private static readonly TimeSpan[] RetryDelays = [TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)];
 
     private readonly HttpClient _http;
@@ -69,11 +73,39 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
     }
 
     /// <summary>How many HTTP requests this instance sent (for tests and the probe tool).</summary>
-    public int Requests { get; private set; }
+    public int Requests => _requests;
+    private int _requests;
+    private long? _repoSizeKb;
+
+    /// <summary>Told what is going on during a long read ("파일 받는 중 12/130"). Called from any thread.</summary>
+    public IProgress<string>? Progress { get; set; }
 
     // ---- reading ----------------------------------------------------------------------------------
 
     public async Task<RemoteFolder> FetchAsync(CancellationToken ct)
+    {
+        try { return await FetchCoreAsync(ct).ConfigureAwait(false); }
+        catch (Exception ex) when (IsUnexpected(ex)) { throw Unexpected("읽는 중", ex); }
+    }
+
+    /// <summary>Anything that is not a deliberate failure (<see cref="GitException"/>) or a cancellation: a null where GitHub answered something unforeseen, bad JSON, bad base64.</summary>
+    private static bool IsUnexpected(Exception ex) => ex is not (GitException or OperationCanceledException);
+
+    /// <summary>Wraps a surprise in a <see cref="GitException"/> that says which request it came after, so the phone can show the cause.</summary>
+    private GitException Unexpected(string doing, Exception ex) =>
+        new($"GitHub 응답을 처리하지 못했습니다 ({doing}). 마지막 요청: {_lastRequest}", $"{ex.GetType().Name}: {ex.Message}\n\n마지막 요청: {_lastRequest}\n\n{ex}");
+
+    private string _lastRequest = "(아직 없음)";
+
+    /// <summary>The JSON object a response must carry; anything else is an error naming the request instead of a null deeper in.</summary>
+    private JsonObject Obj(Response r, string what)
+    {
+        if (r.Json is JsonObject o) return o;
+        string body = r.Json?.ToJsonString() ?? "(비어 있음)";
+        throw new GitException($"GitHub 응답 형식이 예상과 다릅니다 ({what}).", $"{_lastRequest}\n\n본문: {body[..Math.Min(300, body.Length)]}");
+    }
+
+    private async Task<RemoteFolder> FetchCoreAsync(CancellationToken ct)
     {
         if (_branch is null)
         {
@@ -88,21 +120,23 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
             _refEtag = null;
             return _lastTip = new Tip(_branch, [], null, null);
         }
-        string commit = Str(refResp.Json!["object"]?["sha"]);
+        string commit = Str(Obj(refResp, "브랜치")["object"]?["sha"]);
         _refEtag = refResp.ETag;
 
-        var commitJson = (await SendAsync(HttpMethod.Get, $"git/commits/{commit}", null, ct).ConfigureAwait(false)).Json!;
+        var commitJson = Obj(await SendAsync(HttpMethod.Get, $"git/commits/{commit}", null, ct).ConfigureAwait(false), "커밋");
         string rootTree = Str(commitJson["tree"]?["sha"]);
-        var root = (await SendAsync(HttpMethod.Get, $"git/trees/{rootTree}", null, ct).ConfigureAwait(false)).Json!;
-        string? folderTree = root["tree"]?.AsArray()
-            .FirstOrDefault(e => Str(e?["path"]) == _o.Folder && Str(e?["type"]) == "tree")?["sha"]?.GetValue<string>();
+        var root = Obj(await SendAsync(HttpMethod.Get, $"git/trees/{rootTree}", null, ct).ConfigureAwait(false), "최상위 폴더 목록");
+        string? folderTree = (root["tree"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .FirstOrDefault(e => e["path"]?.GetValue<string>() == _o.Folder && e["type"]?.GetValue<string>() == "tree")?["sha"]?.GetValue<string>();
         if (folderTree is null) return _lastTip = new Tip(_branch, [], commit, rootTree);
 
-        var tree = (await SendAsync(HttpMethod.Get, $"git/trees/{folderTree}?recursive=1", null, ct).ConfigureAwait(false)).Json!;
+        var tree = Obj(await SendAsync(HttpMethod.Get, $"git/trees/{folderTree}?recursive=1", null, ct).ConfigureAwait(false), "폴더 목록");
         if (tree["truncated"]?.GetValue<bool>() == true) throw new GitException("캘린더 폴더의 파일이 너무 많아 GitHub가 목록을 잘라 보냈습니다.");
-        var blobs = tree["tree"]!.AsArray()
-            .Where(e => Str(e?["type"]) == "blob")
-            .Select(e => (Path: Str(e!["path"]), Sha: Str(e["sha"])))
+        var blobs = (tree["tree"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Where(e => e["type"]?.GetValue<string>() == "blob")
+            .Select(e => (Path: Str(e["path"]), Sha: Str(e["sha"])))
             .ToList();
 
         var texts = new Dictionary<string, string?>(StringComparer.Ordinal);      // blob sha → text (null: not UTF-8 text)
@@ -110,13 +144,22 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
         foreach (var (_, sha) in blobs.DistinctBy(b => b.Sha))
             if (ReadCache(sha) is { } cached) texts[sha] = cached; else missing.Add(sha);
 
-        if (missing.Count > ZipThreshold) await DownloadZipAsync(commit, texts, ct).ConfigureAwait(false);
-        foreach (var sha in missing.Where(s => !texts.ContainsKey(s)))
+        if (missing.Count > ZipThreshold && _repoSizeKb is { } kb && kb <= ZipMaxRepoKb)
         {
-            var blob = (await SendAsync(HttpMethod.Get, $"git/blobs/{sha}", null, ct).ConfigureAwait(false)).Json!;
-            byte[] bytes = Convert.FromBase64String(Str(blob["content"]).Replace("\n", ""));
-            texts[sha] = WriteCache(sha, bytes);
+            Progress?.Report($"저장소를 한 번에 받는 중… ({kb / 1024.0:0.#} MB)");
+            await DownloadZipAsync(commit, texts, ct).ConfigureAwait(false);
         }
+        var todo = missing.Where(s => !texts.ContainsKey(s)).ToList();
+        int done = 0;
+        var received = new System.Collections.Concurrent.ConcurrentDictionary<string, string?>(StringComparer.Ordinal);
+        await Parallel.ForEachAsync(todo, new ParallelOptions { MaxDegreeOfParallelism = Concurrency, CancellationToken = ct }, async (sha, token) =>
+        {
+            var blob = Obj(await SendAsync(HttpMethod.Get, $"git/blobs/{sha}", null, token).ConfigureAwait(false), "파일");
+            byte[] bytes = Convert.FromBase64String(Str(blob["content"]).Replace("\n", ""));
+            received[sha] = WriteCache(sha, bytes);
+            Progress?.Report($"파일 받는 중 {Interlocked.Increment(ref done)}/{todo.Count}");
+        }).ConfigureAwait(false);
+        foreach (var (sha, text) in received) texts[sha] = text;
 
         var files = blobs.Select(b => texts.TryGetValue(b.Sha, out var t) && t is not null
             ? new FolderFile(b.Path, t)
@@ -126,7 +169,8 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
 
     private async Task<string> DefaultBranchAsync(CancellationToken ct)
     {
-        var repo = (await SendAsync(HttpMethod.Get, "", null, ct).ConfigureAwait(false)).Json!;
+        var repo = Obj(await SendAsync(HttpMethod.Get, "", null, ct).ConfigureAwait(false), "저장소 정보");
+        _repoSizeKb = repo["size"] is JsonValue sv && sv.TryGetValue<long>(out long size) ? size : null;       // unknown: do not risk the whole-repository zip
         if (repo["private"]?.GetValue<bool>() != true)
             throw new GitException($"저장소 {_o.Repo}가 공개되어 있습니다. 일정 내용이 누구에게나 보이므로 비공개 저장소만 쓸 수 있습니다.");
         return repo["default_branch"]?.GetValue<string>() is { Length: > 0 } b ? b : "main";
@@ -167,6 +211,12 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
 
     public async Task<PushOutcome> PushAsync(RemoteFolder from, FolderChanges changes, string message, CancellationToken ct)
     {
+        try { return await PushCoreAsync(from, changes, message, ct).ConfigureAwait(false); }
+        catch (Exception ex) when (IsUnexpected(ex)) { throw Unexpected("올리는 중", ex); }
+    }
+
+    private async Task<PushOutcome> PushCoreAsync(RemoteFolder from, FolderChanges changes, string message, CancellationToken ct)
+    {
         var tip = (Tip)from;
         if (tip.Commit is null) return await FirstCommitAsync(tip, changes, message, ct).ConfigureAwait(false);
 
@@ -178,12 +228,12 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
             entries.Add(new JsonObject { ["path"] = _o.Folder + "/" + rel, ["mode"] = "100644", ["type"] = "blob", ["sha"] = null });
         if (entries.Count == 0) return PushOutcome.NothingToPush;
 
-        var tree = (await SendAsync(HttpMethod.Post, "git/trees", new JsonObject { ["base_tree"] = tip.RootTree, ["tree"] = entries }, ct).ConfigureAwait(false)).Json!;
+        var tree = Obj(await SendAsync(HttpMethod.Post, "git/trees", new JsonObject { ["base_tree"] = tip.RootTree, ["tree"] = entries }, ct).ConfigureAwait(false), "새 폴더 목록");
         string newTree = Str(tree["sha"]);
         if (newTree == tip.RootTree) return PushOutcome.NothingToPush;
 
-        var commit = (await SendAsync(HttpMethod.Post, "git/commits",
-            new JsonObject { ["message"] = message, ["tree"] = newTree, ["parents"] = new JsonArray(tip.Commit) }, ct).ConfigureAwait(false)).Json!;
+        var commit = Obj(await SendAsync(HttpMethod.Post, "git/commits",
+            new JsonObject { ["message"] = message, ["tree"] = newTree, ["parents"] = new JsonArray(tip.Commit) }, ct).ConfigureAwait(false), "새 커밋");
         string newCommit = Str(commit["sha"]);
 
         var moved = await SendAsync(new HttpMethod("PATCH"), $"git/refs/heads/{tip.Branch}",
@@ -230,10 +280,27 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
 
     private async Task<HttpResponseMessage> SendRawAsync(HttpRequestMessage req, CancellationToken ct)
     {
-        Requests++;
-        try { return await _http.SendAsync(req, ct).ConfigureAwait(false); }
-        catch (HttpRequestException ex) { throw new GitException("GitHub에 연결하지 못했습니다: " + ex.Message, ex.ToString(), isTransientNetwork: true); }
-        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { throw new GitException("GitHub 응답이 너무 늦습니다.", ex.Message, isTransientNetwork: true); }
+        Interlocked.Increment(ref _requests);
+        string what = $"{req.Method} {req.RequestUri}";          // never the token: it travels in a header
+        _lastRequest = what + " → (응답 기다리는 중)";
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+            _lastRequest = $"{what} → {(int)resp.StatusCode} ({sw.ElapsedMilliseconds} ms)";
+            return resp;
+        }
+        catch (HttpRequestException ex)
+        {
+            _lastRequest = $"{what} → 연결 실패 ({sw.ElapsedMilliseconds} ms)";
+            throw new GitException("GitHub에 연결하지 못했습니다: " + ex.Message, $"{_lastRequest}\n{ex}", isTransientNetwork: true);
+        }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested)
+        {
+            _lastRequest = $"{what} → 시간 초과 ({sw.ElapsedMilliseconds} ms)";
+            throw new GitException($"GitHub 응답이 너무 늦습니다 ({req.Method} {req.RequestUri!.AbsolutePath}, {sw.ElapsedMilliseconds / 1000}초).",
+                $"{_lastRequest}\nHttpClient.Timeout={_http.Timeout}\n{ex.Message}", isTransientNetwork: true);
+        }
     }
 
     /// <summary>Sends a request, retrying server errors and rate limits a few times; returns the JSON body. Statuses in <paramref name="allow"/> are returned, not thrown.</summary>
@@ -269,7 +336,7 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
     private async Task EnsureOkAsync(HttpResponseMessage r, CancellationToken ct)
     {
         if (r.IsSuccessStatusCode) return;
-        string detail = $"{(int)r.StatusCode} {r.ReasonPhrase}: " + await r.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string detail = $"{r.RequestMessage?.Method} {r.RequestMessage?.RequestUri} → {(int)r.StatusCode} {r.ReasonPhrase}\n" + await r.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         throw r.StatusCode switch
         {
             HttpStatusCode.Unauthorized => new GitException("GitHub 토큰이 맞지 않거나 만료·폐기되었습니다. 새 토큰을 입력하세요.", detail, isAuthError: true),
@@ -282,7 +349,8 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
         };
     }
 
-    private static string Str(JsonNode? n) => n?.GetValue<string>() ?? throw new GitException("GitHub 응답 형식이 예상과 다릅니다.");
+    private string Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) && s is not null ? s
+        : throw new GitException("GitHub 응답 형식이 예상과 다릅니다.", $"{_lastRequest}\n찾는 값이 없거나 문자열이 아닙니다.");
 
     // ---- the content cache ---------------------------------------------------------------------------
 

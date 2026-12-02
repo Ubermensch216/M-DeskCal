@@ -18,6 +18,8 @@ internal sealed class FakeGitHub(string bareRepo, string token = "good-token", b
     public const string Owner = "me", Name = "cal";
     private readonly object _gate = new();
     public Dictionary<string, int> Calls { get; } = new(StringComparer.Ordinal);
+    /// <summary>The repository size in KB that GitHub reports.</summary>
+    public long SizeKb { get; set; } = 10;
     /// <summary>Answer a request before the fake does (to inject failures); return null to let it through.</summary>
     public Func<HttpRequestMessage, HttpResponseMessage?>? Intercept { get; set; }
     public int TotalCalls => Calls.Values.Sum();
@@ -44,7 +46,7 @@ internal sealed class FakeGitHub(string bareRepo, string token = "good-token", b
     private HttpResponseMessage Route(HttpRequestMessage req, string path, JsonNode? body)
     {
         string m = req.Method.Method;
-        if (m == "GET" && path == "") return Json(HttpStatusCode.OK, new JsonObject { ["default_branch"] = "main", ["private"] = isPrivate });
+        if (m == "GET" && path == "") return Json(HttpStatusCode.OK, new JsonObject { ["default_branch"] = "main", ["private"] = isPrivate, ["size"] = SizeKb });
         if (m == "GET" && path.StartsWith("git/ref/heads/"))
         {
             string? head = Head(path["git/ref/heads/".Length..]);

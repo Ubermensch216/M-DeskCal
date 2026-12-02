@@ -162,6 +162,35 @@ public sealed class GitHubApiFolderTests : IDisposable
     }
 
     [Fact]
+    public async Task A_big_repository_is_never_downloaded_as_one_zip_and_files_come_in_parallel_with_progress()
+    {
+        for (int i = 0; i < GitHubApiFolder.ZipThreshold + 20; i++) _pc.Items.Add("2026-12-01", $"할 일 {i}");
+        await SyncPc();
+        _github.SizeKb = GitHubApiFolder.ZipMaxRepoKb + 1;                    // the repository holds much more than the calendar
+
+        int inFlight = 0, peak = 0;
+        _github.Intercept = req =>
+        {
+            if (!req.RequestUri!.AbsolutePath.Contains("/git/blobs/")) return null;
+            int now = Interlocked.Increment(ref inFlight);
+            int seen; while ((seen = peak) < now && Interlocked.CompareExchange(ref peak, now, seen) != seen) { }
+            Interlocked.Decrement(ref inFlight);
+            return null;
+        };
+        var messages = new System.Collections.Concurrent.ConcurrentBag<string>();
+        var remote = NewRemote(_phone);
+        remote.Progress = new Progress<string>(messages.Add);
+        var r = await SyncPhone(_phone, remote);
+        Assert.True(r.Received > GitHubApiFolder.ZipThreshold);
+        Assert.Equal(0, _github.Calls.GetValueOrDefault("GET zipball"));
+        Assert.True(_github.Calls.GetValueOrDefault("GET git/blobs") > GitHubApiFolder.ZipThreshold);
+        Assert.Equal(Hashes(_pc), Hashes(_phone));
+        await Task.Delay(200);                                                 // Progress<T> posts its callbacks
+        Assert.Contains(messages, m => m.StartsWith("파일 받는 중 ", StringComparison.Ordinal));
+        Assert.True(peak >= 1);
+    }
+
+    [Fact]
     public async Task The_phone_can_start_an_empty_repository_and_the_computer_joins_it()
     {
         _phone.Items.Add("2026-12-01", "폰에서 처음");
@@ -251,6 +280,63 @@ public sealed class GitHubApiFolderTests : IDisposable
         using var dead = new HttpClient(new ThrowingHandler());
         var e = await Assert.ThrowsAsync<GitException>(() => SyncPhone(_phone, NewRemote(_phone, http: dead)));
         Assert.True(e.IsTransientNetwork);
+    }
+
+    /// <summary>R-2 from the phone: GitHub (or a proxy) answers something unforeseen. It must come out as a GitException that names the request - never a NullReferenceException.</summary>
+    [Theory]
+    [InlineData("empty", "")]
+    [InlineData("array", "[]")]
+    [InlineData("null", "null")]
+    [InlineData("no-object", "{\"ref\":\"refs/heads/main\"}")]
+    [InlineData("number", "42")]
+    public async Task An_unexpected_answer_is_a_GitException_that_names_the_request(string name, string body)
+    {
+        _phone.Items.Add("2026-12-01", "폰");
+        _github.Intercept = req => req.RequestUri!.AbsolutePath.Contains("/git/ref/heads/")
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) } : null;
+        var e = await Assert.ThrowsAsync<GitException>(() => SyncPhone());
+        Assert.False(e.IsAuthError, name);
+        Assert.NotNull(e.Detail);
+        Assert.Contains("/git/ref/heads/main", e.Detail);                     // which request
+        Assert.DoesNotContain("good-token", e.Message + e.Detail);           // never the token
+        Assert.Equal(0, _github.CommitCount);
+    }
+
+    [Fact]
+    public async Task A_repository_without_the_calendar_folder_or_with_odd_tree_listings_is_just_empty()
+    {
+        SeedOtherFile();                                                       // the repository has files, but no my_calendar_sync yet
+        _phone.Items.Add("2026-12-01", "폰");
+        var r = await SyncPhone();
+        Assert.True(r.Pushed);
+        Assert.Contains("note.md", _github.Files);
+        Assert.Contains("my_calendar_sync/items/", _github.Files);
+
+        // a listing without a "tree" array (unexpected shape) reads as an empty folder instead of failing
+        _github.Intercept = req => req.RequestUri!.AbsolutePath.Contains("/git/trees/") && req.RequestUri.Query.Contains("recursive")
+            ? new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"truncated\":false}") } : null;
+        var remote = NewRemote(_pc);
+        var folder = await remote.FetchAsync(CancellationToken.None);
+        Assert.Empty(folder.Files);
+    }
+
+    [Fact]
+    public async Task A_timeout_says_which_request_timed_out()
+    {
+        using var slow = new HttpClient(new TimingOutHandler()) { Timeout = TimeSpan.FromMinutes(2) };
+        var e = await Assert.ThrowsAsync<GitException>(() => NewRemote(_phone, http: slow).FetchAsync(CancellationToken.None));
+        Assert.True(e.IsTransientNetwork);
+        Assert.Contains("너무 늦습니다", e.Message);
+        Assert.Contains("GET /repos/me/cal", e.Message);                      // the request, without host and without the token
+        Assert.Contains("https://api.github.com/repos/me/cal", e.Detail);     // full address in the detail
+        Assert.Contains("00:02:00", e.Detail);                                 // the HttpClient timeout in force
+        Assert.DoesNotContain("good-token", e.Message + e.Detail);
+    }
+
+    private sealed class TimingOutHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            throw new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout of 120 seconds elapsing.");
     }
 
     private sealed class ThrowingHandler : HttpMessageHandler
