@@ -729,6 +729,10 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
     /// <summary>Line endings as "\n", so the same text written on different computers compares equal.</summary>
     public static string NormalizeText(string text) => text.Replace("\r\n", "\n").TrimStart('﻿');
 
+    /// <summary>
+    /// Write a whole file or nothing: into a temporary file next to it, then swap it in. On Windows the swap can be refused for a moment
+    /// while a virus scanner or the search indexer still holds the file just written (seen under load), so it is retried briefly.
+    /// </summary>
     public static void WriteFileAtomic(string path, string text)
     {
         var dir = Path.GetDirectoryName(Path.GetFullPath(path))!;
@@ -737,9 +741,16 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
         try
         {
             File.WriteAllText(temp, text, new UTF8Encoding(false));
-            File.Move(temp, path, overwrite: true);
+            for (int attempt = 0; ; attempt++)
+            {
+                try { File.Move(temp, path, overwrite: true); return; }
+                catch (Exception ex) when (ex is UnauthorizedAccessException or IOException && attempt < 8)
+                {
+                    Thread.Sleep(25 * (attempt + 1));       // 25 ms … 200 ms, under a second in all
+                }
+            }
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally { try { if (File.Exists(temp)) File.Delete(temp); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
     }
 
     private static SqliteCommand Cmd(SqliteConnection c, SqliteTransaction tx, string sql, params (string, object?)[] p)

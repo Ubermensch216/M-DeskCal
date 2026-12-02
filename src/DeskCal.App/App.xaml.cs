@@ -51,6 +51,9 @@ public partial class App : System.Windows.Application
     private GitSyncCoordinator? _gitSync;
     private DateTime _lastResumeUtc;
     private bool _gitPendingNetworkRetry;
+    private System.Windows.Threading.DispatcherTimer? _quickSyncTimer;
+    private readonly QuickSyncGate _quickGate = new();
+    private DateTime _quickBackoffUntil = DateTime.MinValue;
     private bool _systemNetworkHooksAttached;
     private McpAccess? _mcpAccess;
     private McpRepository? _mcpRepo;
@@ -623,6 +626,32 @@ public partial class App : System.Windows.Application
             await _gitSync.RunAsync(userInitiated: false);
         };
         _gitTimer.Start();
+
+        // Quick sync: shortly after local edits (also those made through the MCP server) rather than only at the interval, so a phone
+        // sharing the repository sees them within a minute or two. Looks every 30 s; syncs once the edits have stopped (QuickSyncGate).
+        var changeWatch = new ChangeWatch(_db!);
+        _gitSync.Finished += (_, error) =>
+        {
+            if (error is null) { try { _quickGate.MarkSynced(changeWatch.Fingerprint()); } catch (Exception ex) { AppLog.Write("quick sync: " + ex.Message); } }
+            else _quickBackoffUntil = DateTime.UtcNow.AddMinutes(5);           // offline or failing: leave it to the interval for a while
+        };
+        _quickSyncTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        _quickSyncTimer.Tick += async (_, _) =>
+        {
+            int minutes = _gitSync.Config.IntervalMinutes;
+            if (minutes <= 0 || !_gitSync.Configured || _gitSync.Running || (_board?.ContentHidden ?? false)) return;
+            string fingerprint;
+            try { fingerprint = changeWatch.Fingerprint(); }
+            catch (Exception ex) { AppLog.Write("quick sync: " + ex.Message); return; }
+            if (!_quickGate.Observe(fingerprint) || DateTime.UtcNow < _quickBackoffUntil) return;
+            if (!System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable()) return;
+            _gitTimer.Stop();                                                   // the interval counts again from this sync
+            _gitTimer.Interval = TimeSpan.FromMinutes(minutes);
+            _gitTimer.Start();
+            _gitUserVisible = false;
+            await _gitSync.RunAsync(userInitiated: false);
+        };
+        _quickSyncTimer.Start();
 
         Microsoft.Win32.SystemEvents.PowerModeChanged += OnPowerModeChanged;
         System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
@@ -1238,6 +1267,7 @@ public partial class App : System.Windows.Application
         _trayTimer?.Stop();
         _syncTimer?.Stop();
         _gitTimer?.Stop();
+        _quickSyncTimer?.Stop();
         _maintTimer?.Stop();
         _mcpTimer?.Stop();
         _hotkeys?.Dispose();

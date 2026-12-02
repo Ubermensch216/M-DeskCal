@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>M-DeskCal 스마트 도구: 한국어 일정 해석기, LLM 폴백, 브리핑·복습 계획.</Description>
     <RootNamespace>DeskCal.Ai</RootNamespace>
   </PropertyGroup>
 

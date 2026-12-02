@@ -235,7 +235,7 @@ my_calendar_sync/
 
 ## 6. 저장소에 올리는 방법 (전송 계약)
 
-전송 방식(데스크톱 git 프로그램, 폰 GitHub API)은 `ICalendarFolderRemote`만 구현한다.
+전송 방식은 `ICalendarFolderRemote`만 구현한다: 데스크톱은 git 프로그램(`DeskCal.Sync.Git`의 `GitCalendarSync`), 폰·git 없는 PC는 GitHub REST API(`DeskCal.Sync`의 `GitHubApiFolder` — 트리 생성 → 커밋 → `force:false` 브랜치 이동, 422면 `Overtaken`). 두 방식은 같은 저장소에서 섞어 써도 된다(교차 시험: `GitHubApiFolderTests`).
 
 | 규칙 | 내용 |
 |---|---|

@@ -19,5 +19,7 @@ dotnet build M-DeskCal.slnx
 dotnet test tests/DeskCal.Tests/DeskCal.Tests.csproj
 ```
 
-- 테스트 전체는 약 2~3분 걸린다. git 동기화 통합 테스트는 이 PC의 git 프로그램을 쓴다.
+- 테스트 전체는 몇 분 걸린다. git 동기화 통합 테스트와 GitHub API 교차 시험(`FakeGitHub` — 실제 bare 저장소)은 이 PC의 git 프로그램을 쓴다. `DESKCAL_CROSS_ROUNDS=20`이면 교차 시험을 20라운드로 돌린다(기본 6).
+- 공유 라이브러리 패키지(M-MobileCal용): `tools/pack-libs.ps1` → `D:\Dev\packages`. 공유 코드를 바꿨으면 `Directory.Build.props`의 `Version`을 올린 뒤 다시 만든다.
+- 실제 GitHub 시험 저장소로 API 전송 점검: `tools/SyncProbe` (토큰은 환경 변수 `DESKCAL_PROBE_TOKEN`).
 - 설계·진행 기록: `docs/DESIGN_AND_PLAN.md`, 모바일 계획: `docs/MOBILE_ANDROID_PLAN.md`.

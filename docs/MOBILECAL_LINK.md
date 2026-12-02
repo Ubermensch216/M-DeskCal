@@ -28,15 +28,15 @@
 | D0 동기화 분리 | ✅ 구현·테스트 통과 (1003개), **커밋 대기** | `CalendarFolderSync`, `ICalendarFolderRemote`, `FolderSyncOptions`, `MemoryFolderRemote`(테스트용 계약 기준) |
 | D1 동기화 형식 명세·계약 테스트 | ✅ 2026-12-02, **커밋 대기** | `docs/SYNC_FORMAT.md`, 정답 파일 `tests/DeskCal.Tests/fixtures/sync-format-v1/`, `SyncFormatContractTests` |
 | D2 수정 시각 보완 (스키마 v12) | ✅ 2026-12-02, **커밋 대기** | 디데이·반복 규칙·시간표의 `updatedAt` (0이면 생략) |
-| D3 GitHub API 전송 | ⏳ 다음 작업 | `GitHubApiFolder` (P1의 전제) |
-| D4 패키지화 | ⏳ 대기 | `D:\Dev\packages`의 `DeskCal.*` 패키지 |
-| D5 데스크톱 빠른 동기화 | ⏳ 대기 | (데스크톱 쪽 개선) |
+| D3 GitHub API 전송 | ✅ 2026-12-02, **커밋 대기** | `GitHubApiFolder`, `GitHubFolderOptions`, `GitHubRepo`, `GitException.IsAuthError`; 실제 GitHub 수동 점검 `tools/SyncProbe` |
+| D4 패키지화 | ✅ 2026-12-02 | `D:\Dev\packages`의 `DeskCal.Core`·`Data`·`Sync`·`Ai` **0.1.0-beta.1** (`tools/pack-libs.ps1`) |
+| D5 데스크톱 빠른 동기화 | ✅ 2026-12-02, **커밋 대기** | PC 편집이 30~60초 뒤 저장소에 올라감. `ChangeWatch`·`QuickSyncGate`(DeskCal.Data)를 모바일도 쓸 수 있음 |
 
 ## 4. 요청 (M-MobileCal → M-DeskCal)
 
 | # | 날짜 | 요청 | 이유 | 상태 |
 |---|---|---|---|---|
-| — | | (아직 없음) | | |
+| R-1 | 2026-12-02 | D3 `GitHubApiFolder`: 생성자에서 `HttpClient`(주입), 저장소(owner/repo 또는 URL), 브랜치(생략 시 기본 브랜치), 폴더, 토큰, blob 캐시 폴더를 받게 해 주세요. 인증 실패(401·403 권한 없음)는 `GitException`으로 구분할 수 있게(예: `IsAuthError` 속성 또는 `Detail`에 상태 코드) 해 주세요. | 모바일 `SyncCoordinator`가 인증 실패 시 자동 동기화를 멈추고 토큰 재입력을 요청함(지금은 메시지에 "401"/"토큰"이 있는지로 판단). 연결 지점: M-MobileCal `src/MobileCal.App/Platforms/Android/GitHubTransport.cs` 한 줄 | ✅ 반영 (D3): `GitHubFolderOptions(..., Branch)`, `GitException.IsAuthError` |
 
 ## 5. 변경 기록 (M-DeskCal → M-MobileCal)
 
@@ -45,3 +45,6 @@
 | 2026-12-02 | D0: 병합 라운드를 전송과 분리 (`DeskCal.Sync`), git CLI 전송은 `DeskCal.Sync.Git`으로 이동 | 모바일은 `DeskCal.Sync.Git`을 참조하지 않는다 |
 | 2026-12-02 | D1: 동기화 형식 v1 명세(`docs/SYNC_FORMAT.md`)와 정답 파일·계약 테스트 추가. 공개 API 추가: `CalendarFolderLayout.KindOfPath` 등 | P0 자체 점검 화면이 정답 파일을 쓸 수 있음 (경로는 명세 8장) |
 | 2026-12-02 | D2: **DB 스키마 v12** — `countdowns.updated_at`, `item_series.updated_at`, 설정 `timetable.updated_at`. 동기화 레코드에 `updatedAt`(0이면 생략). `TimetableRepository.UpdatedAtKey` 추가, `CountdownRepository.Upsert`·`TimetableRepository.SetCell/SaveConfig/Clear`는 값이 바뀔 때만 시각을 올림 | 모바일 DB도 `Migrate()`로 v12가 됨. v12 DB는 v11 이하 프로그램이 열지 못함(데스크톱 구버전과 같은 DB 파일을 공유하지 말 것 — 기기별 DB라 보통 해당 없음) |
+| 2026-12-02 | D3: `GitHubApiFolder`(`DeskCal.Sync`) — `new GitHubApiFolder(HttpClient, new GitHubFolderOptions(repo, folder, token, cacheDir, apiBase, branch))`. 인스턴스를 재사용하면 변화 없을 때 요청 1회(ETag/304), 받을 파일이 40개 넘으면 zip 1회. 공개 저장소 거부. `GitException.IsAuthError`(401·권한 없는 403), `IsTransientNetwork`(네트워크·5xx·한도) | P1 연결 가능. 교차 시험(PC git ↔ API, 실제 bare 저장소 위 가짜 GitHub) 20라운드 핑퐁 0 |
+| 2026-12-02 | D4: 패키지 0.1.0-beta.1을 `D:\Dev\packages`에 배포. 같은 버전 재배포는 NuGet 캐시 때문에 반영되지 않으므로 공유 코드가 바뀌면 `Version`을 올려 다시 배포 | 릴리스 빌드(`UseLocalDeskCal=false`)에서 사용 |
+| 2026-12-02 | D5: `ChangeWatch`(DB 변경 지문)·`QuickSyncGate`(편집이 멈추면 한 번 동기화) 추가, 데스크톱에 연결 | 모바일 "편집 후 동기화"에 그대로 쓸 수 있음(선택) |

@@ -16,6 +16,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>M-DeskCal 저장소: SQLite 스키마·마이그레이션, 저장소 클래스, 동기화 레코드(CalendarSnapshot).</Description>
   </PropertyGroup>
 
 </Project>

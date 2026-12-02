@@ -9,5 +9,10 @@
     <Product>M-DeskCal</Product>
     <Copyright>Clean-room implementation; no code or assets from other products.</Copyright>
     <SatelliteResourceLanguages>ko</SatelliteResourceLanguages>
+    <!-- Only the shared libraries (Core, Data, Sync, Ai) are packed - for the phone app M-MobileCal (tools/pack-libs.ps1). -->
+    <IsPackable>false</IsPackable>
+    <Authors>M-DeskCal</Authors>
+    <PackageProjectUrl>https://github.com/Ubermensch216/M-DeskCal</PackageProjectUrl>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
   </PropertyGroup>
 </Project>

@@ -11,10 +11,13 @@ namespace DeskCal.Sync;
 /// Sharing the calendar through a folder of a git repository failed; <see cref="Exception.Message"/> is meant for the user,
 /// <see cref="Detail"/> is the transport's own output (git's text, an HTTP body).
 /// </summary>
-public sealed class GitException(string message, string? detail = null, bool isTransientNetwork = false) : Exception(message)
+public sealed class GitException(string message, string? detail = null, bool isTransientNetwork = false, bool isAuthError = false) : Exception(message)
 {
     public string? Detail { get; } = detail;
+    /// <summary>A passing failure (network, DNS, server error, rate limit): try again later on its own.</summary>
     public bool IsTransientNetwork { get; } = isTransientNetwork;
+    /// <summary>The credentials were refused or lack the right (an expired or revoked token): stop syncing until the user fixes it.</summary>
+    public bool IsAuthError { get; } = isAuthError;
 }
 
 public sealed record GitSyncReport(

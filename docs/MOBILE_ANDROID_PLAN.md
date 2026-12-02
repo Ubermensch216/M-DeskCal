@@ -361,9 +361,9 @@ Google은 **Android 개발자 인증**을 2026-09-30 브라질·인도네시아�
 | **D0. 동기화 분리** ✅ | (완료) | 병합 라운드/전송 분리, `DeskCal.Sync.Git` 분리 (4.1) | 테스트 1003개 통과 |
 | **D1. 동기화 형식 명세·계약 테스트** ✅ | (2026-12-02) | `docs/SYNC_FORMAT.md`(폴더 구조, 종류별 필드, 정규화 규칙, 파일 이름, 병합·삭제 규칙, 호환 정책), `tests/fixtures/sync-format-v1/` 골든 픽스처, 계약 테스트(픽스처 → 읽기 → 다시 쓰기 = 원본 바이트, DB 왕복 후 동일) | 형식을 바꾸는 코드 변경이 있으면 계약 테스트가 실패함 |
 | **D2. 수정 시각 보완 (스키마 v12)** ✅ | (2026-12-02) | `countdowns`·`item_series`·시간표에 `updated_at` → 동기화 레코드 `updatedAt`(Stamp) (4.3) | 두 기기에서 같은 디데이를 고치면 나중 것이 남음 (테스트) |
-| **D3. GitHub API 전송** | 1~1.5주 | `DeskCal.Sync`에 `GitHubApiFolder`(3장: ETag, 바뀐 blob만 수신, 첫 수신 zipball, 트리·커밋·ref 갱신, 422 → `Overtaken`, 401·404·한도 오류 안내), 가짜 GitHub HTTP 서버 테스트, `MemoryFolderRemote`와 같은 계약 테스트 | **교차 시험**: 비공개 시험 저장소에서 git 전송(PC) ↔ API 전송(콘솔 도구로 폰 흉내)을 번갈아 돌려도 커밋 핑퐁 0, 양쪽 레코드 해시 일치 |
-| **D4. 공유 라이브러리 패키지화** | 0.5주 | Core·Data·Sync에 패키지 정보(PackageId·설명), 앱·MCP·Sync.Git·테스트는 `IsPackable=false`, `tools/pack-libs.ps1` → 로컬 피드(`D:\Dev\packages`), 이후 태그 시 GitHub Packages 배포(선택) | 빈 net10.0 콘솔 프로젝트에서 패키지로 받아 DB 만들기·동기화 1회 성공 |
-| **D5. 데스크톱 빠른 동기화** | 2~3일 | 편집 후 1~2분 지연 동기화(연속 편집은 묶음), 앱 시작 직후 1회 | 폰 ↔ PC 반영 지연이 대부분 수 분 이내 |
+| **D3. GitHub API 전송** ✅ | (2026-12-02) | `DeskCal.Sync`에 `GitHubApiFolder`(3장: ETag, 바뀐 blob만 수신, 첫 수신 zipball, 트리·커밋·ref 갱신, 422 → `Overtaken`, 401·404·한도 오류 안내), 가짜 GitHub HTTP 서버 테스트, `MemoryFolderRemote`와 같은 계약 테스트 | **교차 시험**: 비공개 시험 저장소에서 git 전송(PC) ↔ API 전송(콘솔 도구로 폰 흉내)을 번갈아 돌려도 커밋 핑퐁 0, 양쪽 레코드 해시 일치 |
+| **D4. 공유 라이브러리 패키지화** ✅ | (2026-12-02) | Core·Data·Sync에 패키지 정보(PackageId·설명), 앱·MCP·Sync.Git·테스트는 `IsPackable=false`, `tools/pack-libs.ps1` → 로컬 피드(`D:\Dev\packages`), 이후 태그 시 GitHub Packages 배포(선택) | 빈 net10.0 콘솔 프로젝트에서 패키지로 받아 DB 만들기·동기화 1회 성공 |
+| **D5. 데스크톱 빠른 동기화** ✅ | (2026-12-02) | 편집 후 1~2분 지연 동기화(연속 편집은 묶음), 앱 시작 직후 1회 | 폰 ↔ PC 반영 지연이 대부분 수 분 이내 |
 
 ### 9.2 M-MobileCal (P 트랙, 새 저장소)
 

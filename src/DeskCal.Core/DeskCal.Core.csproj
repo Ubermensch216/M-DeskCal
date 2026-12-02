@@ -4,6 +4,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <IsPackable>true</IsPackable>
+    <Description>M-DeskCal 도메인: 모델, 반복 규칙, 한국 음력·절기·공휴일, 알림 계획, 디데이, 가져오기/내보내기, 동기화 병합(GitMerge).</Description>
   </PropertyGroup>
 
   <ItemGroup>
