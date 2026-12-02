@@ -302,6 +302,86 @@ public partial class MainWindow : Window
         _attached = DesktopHost.Pin(this, _rect);
         Log($"pin -> {_attached} {DesktopHost.LastDiagnostics}");
         _timer ??= StartTimer();
+        UpdateIconHoles();
+    }
+
+    // ---- desktop icons show through -------------------------------------------
+    // The board sits above the desktop icons (see DesktopHost). While it is pinned it leaves a transparent hole at every icon it
+    // covers: the icon shows through, and Explorer gets its clicks, double-clicks, right-clicks and drags, while the rest of the
+    // board works as usual. Dragging an icon onto the board makes the whole board click-through until the mouse button is released,
+    // so the icon can be dropped anywhere on it. No holes while the board floats or while its editor / chat box is open.
+
+    private string _iconHoleKey = "";
+    private bool _dragPassThrough;
+    private System.Windows.Threading.DispatcherTimer? _dragPassTimer;
+
+    private bool IconHolesWanted =>
+        IsVisible && _attached && !_editMode && !DesktopHost.IsFloating(this) && _editingDay is null && !IsChatPromptActive() && _busy == 0;
+
+    /// <summary>Re-read the desktop icon positions and cut the board's holes to match (cheap when nothing moved).</summary>
+    internal void UpdateIconHoles()
+    {
+        if (!IconHolesWanted || Frame.ActualWidth <= 0 || Frame.ActualHeight <= 0) { ClearIconHoles(); return; }
+        var win = DesktopHost.GetScreenRect(this);
+        var holes = DesktopIcons.GetScreenRects()
+            .Where(r => r.X < win.X + win.Width && r.X + r.Width > win.X && r.Y < win.Y + win.Height && r.Y + r.Height > win.Y)
+            .ToList();
+        string key = $"{win}|{Frame.ActualWidth:F1}x{Frame.ActualHeight:F1}|{string.Join(";", holes)}";
+        if (key == _iconHoleKey) return;
+        _iconHoleKey = key;
+        Log($"icon holes: {holes.Count} {string.Join(" ", holes.Select(r => $"({r.X},{r.Y} {r.Width}x{r.Height})"))}");
+        if (holes.Count == 0) { Frame.Clip = null; return; }
+
+        const int pad = 2;    // physical pixels around the icon's own rectangle (icon + label)
+        var group = new GeometryGroup { FillRule = FillRule.Nonzero };
+        foreach (var r in holes)
+        {
+            var topLeft = Frame.PointFromScreen(new Point(r.X - pad, r.Y - pad));
+            var bottomRight = Frame.PointFromScreen(new Point(r.X + r.Width + pad, r.Y + r.Height + pad));
+            group.Children.Add(new RectangleGeometry(new Rect(topLeft, bottomRight), 6, 6));
+        }
+        var clip = new CombinedGeometry(GeometryCombineMode.Exclude,
+            new RectangleGeometry(new Rect(0, 0, Frame.ActualWidth, Frame.ActualHeight)), group);
+        clip.Freeze();
+        Frame.Clip = clip;     // clipped pixels are fully transparent, and Windows sends clicks on them to the window below
+    }
+
+    private void ClearIconHoles()
+    {
+        _iconHoleKey = "";
+        if (Frame.Clip is not null) Frame.Clip = null;
+    }
+
+    // The board accepts no drops; a drag coming in (an icon from the desktop, a file from Explorer) goes through to the desktop.
+    protected override void OnPreviewDragEnter(DragEventArgs e)
+    {
+        base.OnPreviewDragEnter(e);
+        e.Effects = DragDropEffects.None;
+        e.Handled = true;
+        if (_editMode || !_attached || DesktopHost.IsFloating(this) || _dragPassThrough) return;
+        _dragPassThrough = true;
+        DesktopHost.SetClickThrough(this, true);
+        if (_dragPassTimer is null)
+        {
+            _dragPassTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
+            _dragPassTimer.Tick += (_, _) =>
+            {
+                const int VK_LBUTTON = 0x01, VK_RBUTTON = 0x02;
+                if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) return;
+                _dragPassTimer!.Stop();
+                _dragPassThrough = false;
+                DesktopHost.SetClickThrough(this, false);
+                UpdateIconHoles();    // a dropped icon gets its hole right away
+            };
+        }
+        _dragPassTimer.Start();
+    }
+
+    protected override void OnPreviewDragOver(DragEventArgs e)
+    {
+        base.OnPreviewDragOver(e);
+        e.Effects = DragDropEffects.None;
+        e.Handled = true;
     }
 
     private System.Windows.Threading.DispatcherTimer? _timer;
@@ -339,6 +419,7 @@ public partial class MainWindow : Window
         // Do not re-pin when already shown: moving the window behind the others would deactivate it, and the
         // queued deactivation would then send it straight back.
         if (!IsVisible) ShowBoard();
+        ClearIconHoles();      // floating over other windows: there are no desktop icons under the board
         if (behind is not null && behind.IsVisible)
         {
             _peekBehind = new WeakReference<Window>(behind);
@@ -364,6 +445,7 @@ public partial class MainWindow : Window
                 _peekBehind = null;
                 DesktopHost.Repin(this);
             }
+            if (!_dragPassThrough) UpdateIconHoles();
             if (Today() != _renderedToday && _editingDay is null) Render();
             else ApplySkin();     // cheap unless the rotation moved on to the next picture
         };
@@ -389,6 +471,7 @@ public partial class MainWindow : Window
         _editMode = on;
         if (on)
         {
+            ClearIconHoles();
             DesktopHost.Float(this);
             EditHint.Visibility = EditOverlay.Visibility = Visibility.Visible;
             ShowActivated = true;
@@ -596,6 +679,7 @@ public partial class MainWindow : Window
         if (e.ClickCount != 2 || _editMode || !Guard()) return;
         e.Handled = true;
         if (_editingDay is not null) CommitEditor();
+        ClearIconHoles();      // an icon hole must not cut through the box being typed in
         ChatPromptPlaceholder.Visibility = Visibility.Collapsed;
         ChatPromptBox.Visibility = Visibility.Visible;
         Activate();
@@ -715,6 +799,7 @@ public partial class MainWindow : Window
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();
         _editingDay = date;
+        ClearIconHoles();      // an icon hole must not cut through the editor
 
         EditorTitle.Text = date.ToString("D", CultureInfo.CurrentCulture);
         EditorHint.Text = DefaultEditorHint;
@@ -1194,6 +1279,7 @@ public partial class MainWindow : Window
     private void SendBack()
     {
         if (!_editMode && _attached) DesktopHost.Repin(this);
+        UpdateIconHoles();
     }
 
     private void Scrim_Down(object sender, MouseButtonEventArgs e) { e.Handled = true; CommitEditor(); }
@@ -2079,4 +2165,5 @@ public partial class MainWindow : Window
     private static void Log(string text) => AppLog.Write(text);
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint RegisterWindowMessage(string name);
+    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
 }

@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="M-DeskCal" Width="640" Height="480"
         WindowStyle="None" AllowsTransparency="True" Background="Transparent"
-        ShowInTaskbar="False" ResizeMode="NoResize" ShowActivated="False"
+        ShowInTaskbar="False" ResizeMode="NoResize" ShowActivated="False" AllowDrop="True"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
     <Window.Resources>
         <!-- header icon buttons: one size, one hover/pressed state layer -->

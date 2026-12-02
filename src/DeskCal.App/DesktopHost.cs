@@ -8,8 +8,9 @@ namespace DeskCal.App;
 /// Keeps a WPF window "on the desktop": a normal top-level tool window pinned directly above the
 /// desktop (Progman) in the Z-order, so every application window is above it, but it is above the
 /// wallpaper and desktop icons. The window is never re-parented: re-parenting a WPF per-pixel-alpha
-/// (layered) window under Progman/WorkerW leaves it permanently blank (verified on Windows 11 26200),
-/// and a child of the desktop cannot receive mouse input anyway.
+/// (layered) window under Progman/WorkerW leaves it permanently blank (verified on Windows 11 26200;
+/// on 26300 no window of ours renders inside Progman or its WorkerW at all), and a child of the desktop
+/// cannot receive mouse input anyway. The board lets the icons through instead (see <see cref="DesktopIcons"/>).
 /// </summary>
 internal static class DesktopHost
 {
@@ -92,6 +93,19 @@ internal static class DesktopHost
         return s;
     }
 
+    /// <summary>True while the window floats above other windows (edit mode, "bring to front"), i.e. not pinned on the desktop.</summary>
+    public static bool IsFloating(Window window) => States.TryGetValue(window, out var s) && s.Floating;
+
+    /// <summary>Let every mouse event (and drag-and-drop) pass through the window to whatever is under it.</summary>
+    public static void SetClickThrough(Window window, bool on)
+    {
+        var hwnd = new WindowInteropHelper(window).Handle;
+        if (hwnd == 0) return;
+        long ex = GetWindowLongPtr(hwnd, GWL_EXSTYLE);
+        long next = on ? ex | WS_EX_TRANSPARENT : ex & ~WS_EX_TRANSPARENT;
+        if (next != ex) SetWindowLongPtr(hwnd, GWL_EXSTYLE, next);
+    }
+
     /// <summary>Current window rect in physical screen pixels.</summary>
     public static RectInt GetScreenRect(Window window)
     {
@@ -122,7 +136,7 @@ internal static class DesktopHost
 
     private const int WM_WINDOWPOSCHANGING = 0x0046;
     private const int GWL_EXSTYLE = -20;
-    private const long WS_EX_TOPMOST = 0x8, WS_EX_TOOLWINDOW = 0x80;
+    private const long WS_EX_TOPMOST = 0x8, WS_EX_TRANSPARENT = 0x20, WS_EX_TOOLWINDOW = 0x80;
     private const uint SWP_NOSIZE = 0x1, SWP_NOMOVE = 0x2, SWP_NOZORDER = 0x4, SWP_NOACTIVATE = 0x10, SWP_SHOWWINDOW = 0x40;
     private const uint GW_HWNDNEXT = 2, GW_HWNDPREV = 3;
     private static readonly nint HWND_TOP = 0, HWND_BOTTOM = 1, HWND_TOPMOST = -1, HWND_NOTOPMOST = -2;
