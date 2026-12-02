@@ -211,6 +211,7 @@ my_calendar_sync/
 
 - `format.json`은 정확히 다음 텍스트다: `{\n  "format": "M-DeskCal-sync",\n  "version": 1\n}\n`. `version`이 이 프로그램이 아는 것보다 크면 **동기화 전체를 멈추고** 업데이트를 요청한다. 깨진 `format.json`은 다시 쓴다.
 - `README.md`는 `CalendarFolderLayout.ReadmeText`와 같아야 하며, 다르면 다시 쓴다.
+- 두 파일 모두 **줄 끝(CRLF·CR·LF)만 다른 것은 같은 것으로 보고** 다시 쓰지 않는다. 새로 쓸 때는 LF.
 
 ---
 

@@ -368,4 +368,88 @@ public sealed class GitHubApiFolderTests : IDisposable
         File.WriteAllText(file, "안녕\n");
         Assert.Equal(Git(_dir, "hash-object", file).Trim(), GitHubApiFolder.BlobId(File.ReadAllBytes(file)));
     }
+
+    [Fact]
+    public async Task A_failed_fetch_after_reading_the_branch_tip_does_not_poison_the_etag_cache()
+    {
+        _pc.Items.Add("2026-12-01", "초기 할 일");
+        await SyncPc();
+        await SyncPhone();
+
+        // PC adds a new item and pushes.
+        _pc.Clock.Advance(1000);
+        _pc.Items.Add("2026-12-02", "PC에서 새로 추가한 할 일");
+        await SyncPc();
+
+        // Next phone fetch reads the new ref + new ETag, then fails all retries while reading the commit object.
+        int commitFails = 10;
+        _github.Intercept = req =>
+            req.RequestUri!.AbsolutePath.Contains("/git/commits/") && commitFails-- > 0
+                ? new HttpResponseMessage(HttpStatusCode.BadGateway) : null;
+
+        await Assert.ThrowsAsync<GitException>(() => SyncPhone());
+
+        // Subsequent sync must NOT receive 304 and return the stale tip: it must receive PC's new item.
+        _github.Intercept = null;
+        var recovered = await SyncPhone();
+        Assert.Equal(1, recovered.Received);
+        Assert.Equal("PC에서 새로 추가한 할 일", Assert.Single(_phone.Items.GetByDay("2026-12-02")).Content);
+    }
+
+    [Fact]
+    public async Task Ref_fetch_sends_no_cache_and_ClearRefCache_omits_etag_without_redownloading_blobs()
+    {
+        _pc.Items.Add("2026-12-01", "PC 항목");
+        await SyncPc();
+        await SyncPhone();
+
+        bool sawNoCache = false;
+        bool sawIfNoneMatch = false;
+        _github.Intercept = req =>
+        {
+            if (req.RequestUri!.AbsolutePath.Contains("/git/ref/heads/"))
+            {
+                sawNoCache = req.Headers.CacheControl?.NoCache == true;
+                sawIfNoneMatch = req.Headers.IfNoneMatch.Count > 0;
+            }
+            return null;
+        };
+
+        // Automatic round sends no-cache + If-None-Match
+        await SyncPhone();
+        Assert.True(sawNoCache);
+        Assert.True(sawIfNoneMatch);
+
+        // Manual round clears ref cache: sends no-cache WITHOUT If-None-Match, and reuses blob cache (0 blob GETs)
+        sawNoCache = false;
+        sawIfNoneMatch = true;
+        int blobsBefore = _github.Calls.GetValueOrDefault("GET git/blobs");
+        _phoneRemote!.ClearRefCache();
+        await SyncPhone();
+        Assert.True(sawNoCache);
+        Assert.False(sawIfNoneMatch);
+        Assert.Equal(blobsBefore, _github.Calls.GetValueOrDefault("GET git/blobs"));
+    }
+
+    [Fact]
+    public async Task Readme_line_ending_differences_do_not_trigger_ping_pong_push()
+    {
+        _pc.Items.Add("2026-12-01", "항목");
+        await SyncPc();
+
+        // Rewrite README.md in the bare repo with CRLF (simulating Windows git core.autocrlf)
+        var clone = Path.Combine(_dir, "crlf");
+        Git(_dir, "clone", "-q", _bare, clone);
+        string readmePath = Path.Combine(clone, CalendarFolderLayout.DefaultFolder, CalendarFolderLayout.ReadmeFile);
+        File.WriteAllText(readmePath, CalendarFolderLayout.ReadmeText.Replace("\r\n", "\n").Replace("\n", "\r\n"));
+        Git(clone, "add", ".");
+        Git(clone, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "crlf readme");
+        Git(clone, "push", "-q", "origin", "main");
+
+        int commitsBefore = _github.CommitCount;
+        var report = await SyncPhone();
+        Assert.Equal(1, report.Received);
+        Assert.False(report.Pushed);
+        Assert.Equal(commitsBefore, _github.CommitCount);
+    }
 }

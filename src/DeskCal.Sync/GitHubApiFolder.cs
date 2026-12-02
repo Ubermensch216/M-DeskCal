@@ -80,6 +80,13 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
     /// <summary>Told what is going on during a long read ("파일 받는 중 12/130"). Called from any thread.</summary>
     public IProgress<string>? Progress { get; set; }
 
+    /// <summary>Forces the next <see cref="FetchAsync"/> to ask GitHub for the branch tip without an ETag (the on-disk blob cache stays intact).</summary>
+    public void ClearRefCache()
+    {
+        _refEtag = null;
+        _lastTip = null;
+    }
+
     // ---- reading ----------------------------------------------------------------------------------
 
     public async Task<RemoteFolder> FetchAsync(CancellationToken ct)
@@ -113,7 +120,7 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
             _branch = string.IsNullOrWhiteSpace(_o.Branch) ? defaultBranch : _o.Branch.Trim();
         }
 
-        var refResp = await SendAsync(HttpMethod.Get, $"git/ref/heads/{_branch}", null, ct, etag: _refEtag, allow: [HttpStatusCode.NotFound, HttpStatusCode.Conflict]).ConfigureAwait(false);
+        var refResp = await SendAsync(HttpMethod.Get, $"git/ref/heads/{_branch}", null, ct, etag: _refEtag, noCache: true, allow: [HttpStatusCode.NotFound, HttpStatusCode.Conflict]).ConfigureAwait(false);
         if (refResp.Status == HttpStatusCode.NotModified && _lastTip is not null) return _lastTip;
         if (refResp.Status is HttpStatusCode.NotFound or HttpStatusCode.Conflict)        // an empty repository (409) or no such branch yet
         {
@@ -121,7 +128,7 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
             return _lastTip = new Tip(_branch, [], null, null);
         }
         string commit = Str(Obj(refResp, "브랜치")["object"]?["sha"]);
-        _refEtag = refResp.ETag;
+        string? nextEtag = refResp.ETag;
 
         var commitJson = Obj(await SendAsync(HttpMethod.Get, $"git/commits/{commit}", null, ct).ConfigureAwait(false), "커밋");
         string rootTree = Str(commitJson["tree"]?["sha"]);
@@ -129,7 +136,11 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
         string? folderTree = (root["tree"] as JsonArray ?? [])
             .OfType<JsonObject>()
             .FirstOrDefault(e => e["path"]?.GetValue<string>() == _o.Folder && e["type"]?.GetValue<string>() == "tree")?["sha"]?.GetValue<string>();
-        if (folderTree is null) return _lastTip = new Tip(_branch, [], commit, rootTree);
+        if (folderTree is null)
+        {
+            _refEtag = nextEtag;
+            return _lastTip = new Tip(_branch, [], commit, rootTree);
+        }
 
         var tree = Obj(await SendAsync(HttpMethod.Get, $"git/trees/{folderTree}?recursive=1", null, ct).ConfigureAwait(false), "폴더 목록");
         if (tree["truncated"]?.GetValue<bool>() == true) throw new GitException("캘린더 폴더의 파일이 너무 많아 GitHub가 목록을 잘라 보냈습니다.");
@@ -164,6 +175,7 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
         var files = blobs.Select(b => texts.TryGetValue(b.Sha, out var t) && t is not null
             ? new FolderFile(b.Path, t)
             : new FolderFile(b.Path, null, "UTF-8 텍스트가 아닙니다.")).ToList();
+        _refEtag = nextEtag;
         return _lastTip = new Tip(_branch, files, commit, rootTree);
     }
 
@@ -238,7 +250,11 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
 
         var moved = await SendAsync(new HttpMethod("PATCH"), $"git/refs/heads/{tip.Branch}",
             new JsonObject { ["sha"] = newCommit, ["force"] = false }, ct, allow: [HttpStatusCode.UnprocessableEntity, HttpStatusCode.Conflict]).ConfigureAwait(false);
-        if (moved.Status is HttpStatusCode.UnprocessableEntity or HttpStatusCode.Conflict) return PushOutcome.Overtaken;   // not a fast-forward: somebody else was first
+        if (moved.Status is HttpStatusCode.UnprocessableEntity or HttpStatusCode.Conflict)
+        {
+            _refEtag = null;
+            return PushOutcome.Overtaken;   // not a fast-forward: somebody else was first
+        }
         _refEtag = null;
         foreach (var (_, text) in changes.Writes) WriteCache(BlobId(Encoding.UTF8.GetBytes(text)), Encoding.UTF8.GetBytes(text));
         return PushOutcome.Pushed;
@@ -305,11 +321,12 @@ public sealed class GitHubApiFolder : ICalendarFolderRemote
 
     /// <summary>Sends a request, retrying server errors and rate limits a few times; returns the JSON body. Statuses in <paramref name="allow"/> are returned, not thrown.</summary>
     private async Task<Response> SendAsync(HttpMethod method, string path, JsonNode? body, CancellationToken ct,
-        string? etag = null, HttpStatusCode[]? allow = null)
+        string? etag = null, HttpStatusCode[]? allow = null, bool noCache = false)
     {
         for (int attempt = 0; ; attempt++)
         {
             using var req = Request(method, path, body);
+            if (noCache) req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
             if (etag is not null) req.Headers.IfNoneMatch.ParseAdd(etag);
             using var resp = await SendRawAsync(req, ct).ConfigureAwait(false);
             var status = resp.StatusCode;

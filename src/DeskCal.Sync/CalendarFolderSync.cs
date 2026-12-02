@@ -257,9 +257,11 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
 
         void WriteIfDifferent(string relPath, string text)
         {
-            if (byPath.TryGetValue(relPath, out var f) && f.Text == text) return;
+            if (byPath.TryGetValue(relPath, out var f) && f.Text is not null && NormalizeLineEndings(f.Text) == NormalizeLineEndings(text)) return;
             writes[relPath] = text;
         }
+
+        static string NormalizeLineEndings(string s) => s.Replace("\r\n", "\n").Replace('\r', '\n');
 
         // the agreed state: a record skipped because it was edited meanwhile keeps its old base, so the next sync sees the edit
         var agreed = new Dictionary<string, string>(plan.Agreed, StringComparer.Ordinal);
