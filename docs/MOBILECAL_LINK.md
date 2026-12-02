@@ -48,3 +48,4 @@
 | 2026-12-02 | D3: `GitHubApiFolder`(`DeskCal.Sync`) — `new GitHubApiFolder(HttpClient, new GitHubFolderOptions(repo, folder, token, cacheDir, apiBase, branch))`. 인스턴스를 재사용하면 변화 없을 때 요청 1회(ETag/304), 받을 파일이 40개 넘으면 zip 1회. 공개 저장소 거부. `GitException.IsAuthError`(401·권한 없는 403), `IsTransientNetwork`(네트워크·5xx·한도) | P1 연결 가능. 교차 시험(PC git ↔ API, 실제 bare 저장소 위 가짜 GitHub) 20라운드 핑퐁 0 |
 | 2026-12-02 | D4: 패키지 0.1.0-beta.1을 `D:\Dev\packages`에 배포. 같은 버전 재배포는 NuGet 캐시 때문에 반영되지 않으므로 공유 코드가 바뀌면 `Version`을 올려 다시 배포 | 릴리스 빌드(`UseLocalDeskCal=false`)에서 사용 |
 | 2026-12-02 | D5: `ChangeWatch`(DB 변경 지문)·`QuickSyncGate`(편집이 멈추면 한 번 동기화) 추가, 데스크톱에 연결 | 모바일 "편집 후 동기화"에 그대로 쓸 수 있음(선택) |
+| 2026-12-02 | `CalendarSnapshot.WriteFileAtomic`: 파일 교체가 백신·색인기 때문에 잠깐 거부되면(Windows "Access denied") 최대 8번, 1초 안에서 다시 시도 | 동작 변화 없음. Android에서는 거의 해당 없지만 같은 코드가 들어감 (패키지 0.1.0-beta.1에 포함) |
