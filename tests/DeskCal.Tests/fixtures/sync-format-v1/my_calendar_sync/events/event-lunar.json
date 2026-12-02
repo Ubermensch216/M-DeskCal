@@ -1,0 +1,23 @@
+{
+  "id": "event-lunar",
+  "title": "어머니 생신 (음력)",
+  "body": "",
+  "start": "2026-03-19",
+  "end": null,
+  "allDay": true,
+  "tz": null,
+  "rrule": null,
+  "extRule": "lunaryear",
+  "status": 0,
+  "color": "#E64980",
+  "createdAt": 1764547200000,
+  "updatedAt": 1764547200000,
+  "exceptions": [],
+  "reminders": [
+    {
+      "offsetMinutes": 1440,
+      "time": null,
+      "sound": null
+    }
+  ]
+}

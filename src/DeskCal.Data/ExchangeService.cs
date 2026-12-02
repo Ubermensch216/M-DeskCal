@@ -162,8 +162,9 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
         foreach (var cd in bundle.Countdowns)
         {
             using var cmd = Cmd(c, tx,
-                "INSERT OR IGNORE INTO countdowns(id, title, date, type, show_card, show_bottom, lunar) VALUES($id,$t,$d,$ty,$sc,$sb,$l)",
-                ("$id", cd.Id), ("$t", cd.Title), ("$d", cd.Date), ("$ty", (int)cd.Type), ("$sc", cd.ShowCard ? 1 : 0), ("$sb", cd.ShowBottom ? 1 : 0), ("$l", cd.Lunar ? 1 : 0));
+                "INSERT OR IGNORE INTO countdowns(id, title, date, type, show_card, show_bottom, lunar, updated_at) VALUES($id,$t,$d,$ty,$sc,$sb,$l,$u)",
+                ("$id", cd.Id), ("$t", cd.Title), ("$d", cd.Date), ("$ty", (int)cd.Type), ("$sc", cd.ShowCard ? 1 : 0), ("$sb", cd.ShowBottom ? 1 : 0), ("$l", cd.Lunar ? 1 : 0),
+                ("$u", now));
             if (cmd.ExecuteNonQuery() == 0) csk++; else ca++;
         }
 

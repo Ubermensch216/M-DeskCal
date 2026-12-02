@@ -1,0 +1,29 @@
+{
+  "id": "event-weekly",
+  "title": "팀 회의",
+  "body": "회의실 \"A\"\n준비물: 노트북",
+  "start": "2026-12-01T10:00",
+  "end": "2026-12-01T11:00",
+  "allDay": false,
+  "tz": null,
+  "rrule": "FREQ=WEEKLY;BYDAY=TU",
+  "extRule": null,
+  "status": 0,
+  "color": "#4C8DFF",
+  "createdAt": 1764547200000,
+  "updatedAt": 1764633600000,
+  "exceptions": [
+    "2026-12-15",
+    "2026-12-29"
+  ],
+  "reminders": [
+    {
+      "offsetMinutes": 10,
+      "time": null,
+      "sound": null
+    }
+  ],
+  "tags": [
+    "tag-work"
+  ]
+}

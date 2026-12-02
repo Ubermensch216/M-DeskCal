@@ -1,0 +1,24 @@
+{
+  "config": {
+    "timetable.class_min": "45",
+    "timetable.first_start": "09:00",
+    "timetable.periods": "6"
+  },
+  "cells": [
+    {
+      "dow": 1,
+      "period": 1,
+      "subject": "수학",
+      "room": "301",
+      "color": "#74C0FC"
+    },
+    {
+      "dow": 2,
+      "period": 1,
+      "subject": "영어",
+      "room": "",
+      "color": null
+    }
+  ],
+  "updatedAt": 1764806400000
+}

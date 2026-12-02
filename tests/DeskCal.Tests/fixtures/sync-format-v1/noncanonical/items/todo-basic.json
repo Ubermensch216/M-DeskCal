@@ -1,0 +1,5 @@
+{
+  "tags":["tag-work"], "reminders":[{"sound":"chime","time":"09:00","offsetMinutes":30},{"offsetMinutes":0,"time":"18:00"}],
+  "updatedAt":1764550800000,"createdAt":1764547200000,"countdownId":"cd-exam","bgColor":"#FFE066",
+  "sort":0,"done":false,"content":"\uC120\uBB3C \uD3EC\uC7A5\uD558\uAE30 \"\uBE68\uAC04 \uB9AC\uBCF8\"","day":"2026-12-24","id":"todo-basic"
+}

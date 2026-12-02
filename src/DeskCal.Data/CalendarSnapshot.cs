@@ -31,15 +31,15 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
     private static readonly HashSet<string> EventKnown = new(StringComparer.Ordinal)
         { "id", "title", "body", "start", "end", "allDay", "tz", "rrule", "extRule", "status", "color", "countdownId", "createdAt", "updatedAt", "exceptions", "reminders", "tags" };
     private static readonly HashSet<string> CountdownKnown = new(StringComparer.Ordinal)
-        { "id", "title", "date", "type", "showCard", "showBottom", "lunar" };
+        { "id", "title", "date", "type", "showCard", "showBottom", "lunar", "updatedAt" };
     private static readonly HashSet<string> NoteKnown = new(StringComparer.Ordinal)
         { "id", "title", "content", "color", "status", "createdAt", "updatedAt" };
     private static readonly HashSet<string> SeriesKnown = new(StringComparer.Ordinal)
-        { "id", "rrule", "extRule", "startDay", "remind" };
+        { "id", "rrule", "extRule", "startDay", "remind", "updatedAt" };
     private static readonly HashSet<string> TagKnown = new(StringComparer.Ordinal)
         { "id", "name", "color", "icon", "sort", "archived", "private", "goal", "journal", "rules", "updatedAt" };
     private static readonly HashSet<string> TimetableKnown = new(StringComparer.Ordinal)
-        { "config", "cells" };
+        { "config", "cells", "updatedAt" };
 
     private static HashSet<string> KnownKeys(string kind) => kind switch
     {
@@ -127,13 +127,14 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                     TagsOf(EntityNames.Event, id)), ExtraOf(key)), r.GetInt64(12));
             }
 
-        using (var cmd = Cmd(c, tx, "SELECT id, title, date, type, show_card, show_bottom, lunar FROM countdowns"))
+        using (var cmd = Cmd(c, tx, "SELECT id, title, date, type, show_card, show_bottom, lunar, updated_at FROM countdowns"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
             {
                 string key = Countdowns + "/" + r.GetString(0);
-                Add(key, Write(new Countdown(r.GetString(0), r.GetString(1), r.GetString(2), (CountdownType)r.GetInt32(3),
-                    r.GetInt32(4) != 0, r.GetInt32(5) != 0, r.GetInt32(6) != 0), ExtraOf(key)), 0);
+                long stamp = r.GetInt64(7);
+                Add(key, Write(new SCountdown(new Countdown(r.GetString(0), r.GetString(1), r.GetString(2), (CountdownType)r.GetInt32(3),
+                    r.GetInt32(4) != 0, r.GetInt32(5) != 0, r.GetInt32(6) != 0), stamp), ExtraOf(key)), stamp);
             }
 
         using (var cmd = Cmd(c, tx, "SELECT id, title, content, color, status, created_at, updated_at, deleted FROM notes"))
@@ -145,12 +146,13 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                 Add(key, Write(new SNote(r.GetString(0), r.GetString(1), r.GetString(2), Str(r, 3), r.GetInt32(4), r.GetInt64(5), r.GetInt64(6)), ExtraOf(key)), r.GetInt64(6));
             }
 
-        using (var cmd = Cmd(c, tx, "SELECT id, rrule, ext_rule, start_day, remind FROM item_series"))
+        using (var cmd = Cmd(c, tx, "SELECT id, rrule, ext_rule, start_day, remind, updated_at FROM item_series"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
             {
                 string key = Series + "/" + r.GetString(0);
-                Add(key, Write(new SSeries(r.GetString(0), Str(r, 1), Str(r, 2), r.GetString(3), r.GetString(4)), ExtraOf(key)), 0);
+                long stamp = r.GetInt64(5);
+                Add(key, Write(new SSeries(r.GetString(0), Str(r, 1), Str(r, 2), r.GetString(3), r.GetString(4), stamp), ExtraOf(key)), stamp);
             }
 
         using (var cmd = Cmd(c, tx, $"SELECT {TagRepository.Cols} FROM tags"))
@@ -174,7 +176,10 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
         using (var cmd = Cmd(c, tx, "SELECT dow, period, subject, room, color FROM timetable_cells ORDER BY period, dow"))
         using (var r = cmd.ExecuteReader())
             while (r.Read()) cells.Add(new TimetableCell((DayOfWeek)r.GetInt32(0), r.GetInt32(1), r.GetString(2), r.GetString(3), Str(r, 4)));
-        if (config.Count > 0 || cells.Count > 0) Add(Timetable, Write(new STimetable(config, cells), ExtraOf(Timetable)), 0);
+        long ttStamp = 0;
+        using (var cmd = Cmd(c, tx, "SELECT value FROM settings WHERE key=$k", ("$k", TimetableRepository.UpdatedAtKey)))
+            if (cmd.ExecuteScalar() is string sv) long.TryParse(sv, NumberStyles.None, CultureInfo.InvariantCulture, out ttStamp);
+        if (config.Count > 0 || cells.Count > 0) Add(Timetable, Write(new STimetable(config, cells, ttStamp), ExtraOf(Timetable)), ttStamp);
 
         if (ReadHolidays() is { } holidays) Add(Holidays, holidays, 0);
         return new LocalCalendar(docs, gone);
@@ -205,7 +210,8 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                     using var ttDoc = JsonDocument.Parse(text);
                     var ttRoot = ttDoc.RootElement;
                     string? ttExtra = ExtractExtra(ttRoot, TimetableKnown);
-                    return new SyncDoc(Timetable, Write(ReadTimetable(ttRoot), ttExtra), 0);
+                    var tt = ReadTimetable(ttRoot);
+                    return new SyncDoc(Timetable, Write(tt, ttExtra), tt.UpdatedAt);
                 }
             }
             using var doc = JsonDocument.Parse(text);
@@ -217,9 +223,9 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
             {
                 Items => Doc(ReadItem(e), x => x.UpdatedAt),
                 Events => Doc(ReadEvent(e), x => x.UpdatedAt),
-                Countdowns => Doc(ReadCountdown(e), _ => 0),
+                Countdowns => Doc(ReadCountdown(e), x => x.UpdatedAt),
                 Notes => Doc(ReadNote(e), x => x.UpdatedAt),
-                Series => Doc(ReadSeries(e), _ => 0),
+                Series => Doc(ReadSeries(e), x => x.UpdatedAt),
                 Tags => Doc(ReadTag(e), x => x.UpdatedAt),
                 _ => throw new FormatException("알 수 없는 종류: " + kind),
             };
@@ -304,6 +310,9 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
             foreach (var k in TimetableKeys) Exec(c, tx, "DELETE FROM settings WHERE key=$k", ("$k", k));
             foreach (var (k, v) in t.Config.Where(kv => TimetableKeys.Contains(kv.Key)))
                 Exec(c, tx, "INSERT INTO settings(key, value) VALUES($k,$v)", ("$k", k), ("$v", v));
+            Exec(c, tx, "DELETE FROM settings WHERE key=$k", ("$k", TimetableRepository.UpdatedAtKey));
+            if (t.UpdatedAt != 0)
+                Exec(c, tx, "INSERT INTO settings(key, value) VALUES($k,$v)", ("$k", TimetableRepository.UpdatedAtKey), ("$v", t.UpdatedAt.ToString(CultureInfo.InvariantCulture)));
             SaveExtra(c, tx, doc.Key, ExtractExtra(e, TimetableKnown));
             return;
         }
@@ -347,12 +356,12 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
             }
             case Countdowns:
             {
-                var cd = ReadCountdown(e);
+                var (cd, stamp) = ReadCountdown(e);
                 Exec(c, tx,
-                    "INSERT INTO countdowns(id, title, date, type, show_card, show_bottom, lunar) VALUES($id,$t,$d,$ty,$sc,$sb,$l) " +
-                    "ON CONFLICT(id) DO UPDATE SET title=$t, date=$d, type=$ty, show_card=$sc, show_bottom=$sb, lunar=$l",
+                    "INSERT INTO countdowns(id, title, date, type, show_card, show_bottom, lunar, updated_at) VALUES($id,$t,$d,$ty,$sc,$sb,$l,$u) " +
+                    "ON CONFLICT(id) DO UPDATE SET title=$t, date=$d, type=$ty, show_card=$sc, show_bottom=$sb, lunar=$l, updated_at=$u",
                     ("$id", cd.Id), ("$t", cd.Title), ("$d", cd.Date), ("$ty", (int)cd.Type),
-                    ("$sc", cd.ShowCard ? 1 : 0), ("$sb", cd.ShowBottom ? 1 : 0), ("$l", cd.Lunar ? 1 : 0));
+                    ("$sc", cd.ShowCard ? 1 : 0), ("$sb", cd.ShowBottom ? 1 : 0), ("$l", cd.Lunar ? 1 : 0), ("$u", stamp));
                 break;
             }
             case Notes:
@@ -372,9 +381,9 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                 bool exists = Scalar(c, tx, "SELECT id FROM item_series WHERE id=$i", ("$i", s.Id)) is not null;
                 // how far occurrences were created is this computer's own business, so it is not part of the record
                 Exec(c, tx,
-                    "INSERT INTO item_series(id, rrule, ext_rule, start_day, remind, generated_until) VALUES($i,$r,$e,$s,$m,NULL) " +
-                    "ON CONFLICT(id) DO UPDATE SET rrule=$r, ext_rule=$e, start_day=$s, remind=$m",
-                    ("$i", s.Id), ("$r", s.RRule), ("$e", s.ExtRule), ("$s", s.StartDay), ("$m", s.Remind));
+                    "INSERT INTO item_series(id, rrule, ext_rule, start_day, remind, generated_until, updated_at) VALUES($i,$r,$e,$s,$m,NULL,$u) " +
+                    "ON CONFLICT(id) DO UPDATE SET rrule=$r, ext_rule=$e, start_day=$s, remind=$m, updated_at=$u",
+                    ("$i", s.Id), ("$r", s.RRule), ("$e", s.ExtRule), ("$s", s.StartDay), ("$m", s.Remind), ("$u", s.UpdatedAt));
                 if (!exists) newSeries.Add(s.Id);
                 break;
             }
@@ -407,6 +416,7 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
         {
             Exec(c, tx, "DELETE FROM timetable_cells");
             foreach (var k in TimetableKeys) Exec(c, tx, "DELETE FROM settings WHERE key=$k", ("$k", k));
+            Exec(c, tx, "DELETE FROM settings WHERE key=$k", ("$k", TimetableRepository.UpdatedAtKey));
             return;
         }
         string id = key[(key.IndexOf('/') + 1)..];
@@ -445,10 +455,11 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                                  int Status, string? Color, long CreatedAt, long UpdatedAt, IReadOnlyList<string> Exceptions, IReadOnlyList<RemindSpec> Reminders,
                                  string? CountdownId, IReadOnlyList<string> Tags);
     private sealed record SNote(string Id, string Title, string Content, string? Color, int Status, long CreatedAt, long UpdatedAt);
-    private sealed record SSeries(string Id, string? RRule, string? ExtRule, string StartDay, string Remind);
+    private sealed record SSeries(string Id, string? RRule, string? ExtRule, string StartDay, string Remind, long UpdatedAt);
+    private sealed record SCountdown(Countdown Value, long UpdatedAt);
     private sealed record STag(string Id, string Name, string Color, string? Icon, int Sort, bool Archived, bool IsPrivate,
                                string? Goal, string? Journal, string? Rules, long UpdatedAt);
-    private sealed record STimetable(IReadOnlyDictionary<string, string> Config, IReadOnlyList<TimetableCell> Cells);
+    private sealed record STimetable(IReadOnlyDictionary<string, string> Config, IReadOnlyList<TimetableCell> Cells, long UpdatedAt);
 
     private static readonly JsonWriterOptions WriterOptions = new()
     {
@@ -490,10 +501,12 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                     WriteReminders(w, v.Reminders);
                     if (v.Tags.Count > 0) WriteStringArray(w, "tags", v.Tags);
                     break;
-                case Countdown cd:
+                case SCountdown sc:
                     known = CountdownKnown;
+                    var cd = sc.Value;
                     w.WriteString("id", cd.Id); w.WriteString("title", cd.Title); w.WriteString("date", cd.Date); w.WriteNumber("type", (int)cd.Type);
                     w.WriteBoolean("showCard", cd.ShowCard); w.WriteBoolean("showBottom", cd.ShowBottom); w.WriteBoolean("lunar", cd.Lunar);
+                    if (sc.UpdatedAt != 0) w.WriteNumber("updatedAt", sc.UpdatedAt);      // 0 = unknown (made before v12): left out, so older files stay as they were
                     break;
                 case SNote n:
                     known = NoteKnown;
@@ -503,6 +516,7 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                 case SSeries s:
                     known = SeriesKnown;
                     w.WriteString("id", s.Id); Opt(w, "rrule", s.RRule); Opt(w, "extRule", s.ExtRule); w.WriteString("startDay", s.StartDay); w.WriteString("remind", s.Remind);
+                    if (s.UpdatedAt != 0) w.WriteNumber("updatedAt", s.UpdatedAt);
                     break;
                 case STag t:
                     known = TagKnown;
@@ -527,6 +541,7 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                         w.WriteEndObject();
                     }
                     w.WriteEndArray();
+                    if (t.UpdatedAt != 0) w.WriteNumber("updatedAt", t.UpdatedAt);
                     break;
                 default: throw new ArgumentException("unknown record", nameof(record));
             }
@@ -660,13 +675,13 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
         Opt(e, "rules"),
         Long(e, "updatedAt"));
 
-    private static Countdown ReadCountdown(JsonElement e) => new(Req(e, "id"), Req(e, "title"), Day(e, "date"), (CountdownType)Int(e, "type"),
-        Bool(e, "showCard"), Bool(e, "showBottom"), Bool(e, "lunar"));
+    private static SCountdown ReadCountdown(JsonElement e) => new(new Countdown(Req(e, "id"), Req(e, "title"), Day(e, "date"), (CountdownType)Int(e, "type"),
+        Bool(e, "showCard"), Bool(e, "showBottom"), Bool(e, "lunar")), Long(e, "updatedAt"));
 
     private static SNote ReadNote(JsonElement e) => new(Req(e, "id"), Opt(e, "title") ?? "", Opt(e, "content") ?? "", Opt(e, "color"), Int(e, "status"),
         Long(e, "createdAt"), Long(e, "updatedAt"));
 
-    private static SSeries ReadSeries(JsonElement e) => new(Req(e, "id"), Opt(e, "rrule"), Opt(e, "extRule"), Day(e, "startDay"), Opt(e, "remind") ?? "");
+    private static SSeries ReadSeries(JsonElement e) => new(Req(e, "id"), Opt(e, "rrule"), Opt(e, "extRule"), Day(e, "startDay"), Opt(e, "remind") ?? "", Long(e, "updatedAt"));
 
     private static STimetable ReadTimetable(JsonElement e)
     {
@@ -682,7 +697,7 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                 if (dow is < 0 or > 6) throw new FormatException("dow 는 0~6 이어야 합니다.");
                 cells.Add(new TimetableCell((DayOfWeek)dow, Int(x, "period"), Req(x, "subject"), Opt(x, "room") ?? "", Opt(x, "color")));
             }
-        return new STimetable(config, cells);
+        return new STimetable(config, cells, Long(e, "updatedAt"));
     }
 
     private static List<RemindSpec> ReadReminders(JsonElement e) =>

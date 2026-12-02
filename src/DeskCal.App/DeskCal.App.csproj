@@ -4,6 +4,7 @@
     <ProjectReference Include="..\DeskCal.Core\DeskCal.Core.csproj" />
     <ProjectReference Include="..\DeskCal.Data\DeskCal.Data.csproj" />
     <ProjectReference Include="..\DeskCal.Sync\DeskCal.Sync.csproj" />
+    <ProjectReference Include="..\DeskCal.Sync.Git\DeskCal.Sync.Git.csproj" />
     <ProjectReference Include="..\DeskCal.Ai\DeskCal.Ai.csproj" />
   </ItemGroup>
 

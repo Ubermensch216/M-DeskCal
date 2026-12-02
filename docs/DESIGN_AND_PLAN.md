@@ -162,7 +162,8 @@ M-DeskCal.slnx
 │  │                  활동 로그, 임베딩 색인, MCP 대기열·감사 로그, 자동 실행 등록)
 │  ├─ DeskCal.Ai     (Intent/: 한국어 규칙 파서·LLM 파서·텍스트 추출·질문·OCR 보정, Llm/: Ollama·OpenAI 호환 클라이언트,
 │  │                  브리핑, 의미 검색, 일괄 추가·되돌리기, 미완료 정리 서비스, 접속 주소 정책)
-│  ├─ DeskCal.Sync   (CalDAV 프로바이더, 동기화 엔진)
+│  ├─ DeskCal.Sync   (CalDAV 프로바이더, 동기화 엔진, 전송과 무관한 Git 폴더 동기화 라운드 CalendarFolderSync)
+│  ├─ DeskCal.Sync.Git (데스크톱 전용 전송: git 프로그램 실행 GitCli·GitInstaller, 작업 폴더 기반 GitCalendarSync)
 │  └─ DeskCal.Mcp    (deskcal-mcp.exe: stdio MCP 서버, 도구 22개·프롬프트 3개)
 ├─ tests/DeskCal.Tests   (xUnit: Core·Data·Ai·Sync·Mcp, 가짜 HTTP 서버로 CalDAV·LLM 시험)
 └─ tools/  (package.ps1 배포 zip, installer/ 설치·제거, monitor.ps1 안정성 측정, make-icon.py, collect-doc-images.py)

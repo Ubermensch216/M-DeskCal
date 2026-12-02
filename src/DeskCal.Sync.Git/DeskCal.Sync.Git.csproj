@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The desktop transport of the calendar folder sync: the git program on this computer (and its installer).
+       Kept apart from DeskCal.Sync so the phone app, which reaches the repository through the GitHub API, does not carry it. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>DeskCal.Sync</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\DeskCal.Sync\DeskCal.Sync.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeskCal.Tests" />
+  </ItemGroup>
+
+</Project>

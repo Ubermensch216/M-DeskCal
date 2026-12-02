@@ -172,7 +172,8 @@ public sealed class ItemRepository(DeskCalDb db, IClock clock) : RepoBase(db, cl
                     SetSort(c, tx, existing[op.OldIndex], op.NewIndex);
                     if (existing[op.OldIndex].CountdownId is { } linked)      // the D-day carries the item's text
                     {
-                        using var title = Cmd(c, "UPDATE countdowns SET title=$t WHERE id=$i", tx, ("$t", clean[op.NewIndex]), ("$i", linked));
+                        using var title = Cmd(c, "UPDATE countdowns SET title=$t, updated_at=$u WHERE id=$i AND title IS NOT $t", tx,
+                            ("$t", clean[op.NewIndex]), ("$u", Clock.NowMs), ("$i", linked));
                         title.ExecuteNonQuery();
                     }
                     break;
@@ -288,7 +289,8 @@ public sealed class ItemRepository(DeskCalDb db, IClock clock) : RepoBase(db, cl
         var before = Get(c, tx, id);
         using (var move = Cmd(c, "UPDATE items SET day=$v, updated_at=$u WHERE id=$i AND deleted=0", tx, ("$v", newDay), ("$u", Clock.NowMs), ("$i", id)))
             if (move.ExecuteNonQuery() == 0) return false;
-        using (var cmd = Cmd(c, "UPDATE countdowns SET date=$d WHERE id=(SELECT countdown_id FROM items WHERE id=$i)", tx, ("$d", newDay), ("$i", id)))
+        using (var cmd = Cmd(c, "UPDATE countdowns SET date=$d, updated_at=$u WHERE id=(SELECT countdown_id FROM items WHERE id=$i) AND date IS NOT $d", tx,
+                   ("$d", newDay), ("$u", Clock.NowMs), ("$i", id)))
             cmd.ExecuteNonQuery();      // the linked D-day follows the item to its new day
         if (before is not null && before.Day != newDay) ActivityLog.Record(c, tx, id, ActivityKind.Moved, Clock.NowMs, before.Day, newDay);
         tx.Commit();
@@ -443,7 +445,8 @@ public sealed class EventRepository(DeskCalDb db, IClock clock) : RepoBase(db, c
             if (upd.ExecuteNonQuery() == 0) return false;
         if (!string.IsNullOrEmpty(before.CountdownId))
         {
-            using var cd = Cmd(c, "UPDATE countdowns SET date=$d WHERE id=$i", tx, ("$d", newDay), ("$i", before.CountdownId));
+            using var cd = Cmd(c, "UPDATE countdowns SET date=$d, updated_at=$u WHERE id=$i AND date IS NOT $d", tx,
+                ("$d", newDay), ("$u", now), ("$i", before.CountdownId));
             cd.ExecuteNonQuery();
         }
         ActivityLog.Record(c, tx, id, ActivityKind.Moved, now, oldDay, newDay);
@@ -622,14 +625,16 @@ public sealed class CountdownRepository(DeskCalDb db, IClock clock) : RepoBase(d
         return cd;
     }
 
+    /// <summary>Add or change a D-day. The edit time (what a sync compares) only moves when something actually changed.</summary>
     public void Upsert(Countdown cd)
     {
         using var c = Db.Open();
         using var cmd = Cmd(c,
-            "INSERT INTO countdowns(id, title, date, type, show_card, show_bottom, lunar) VALUES($id,$t,$d,$ty,$sc,$sb,$l) " +
-            "ON CONFLICT(id) DO UPDATE SET title=$t, date=$d, type=$ty, show_card=$sc, show_bottom=$sb, lunar=$l",
+            "INSERT INTO countdowns(id, title, date, type, show_card, show_bottom, lunar, updated_at) VALUES($id,$t,$d,$ty,$sc,$sb,$l,$u) " +
+            "ON CONFLICT(id) DO UPDATE SET title=$t, date=$d, type=$ty, show_card=$sc, show_bottom=$sb, lunar=$l, updated_at=$u " +
+            "WHERE title IS NOT $t OR date IS NOT $d OR type IS NOT $ty OR show_card IS NOT $sc OR show_bottom IS NOT $sb OR lunar IS NOT $l",
             null, ("$id", cd.Id), ("$t", cd.Title), ("$d", cd.Date), ("$ty", (int)cd.Type),
-            ("$sc", cd.ShowCard ? 1 : 0), ("$sb", cd.ShowBottom ? 1 : 0), ("$l", cd.Lunar ? 1 : 0));
+            ("$sc", cd.ShowCard ? 1 : 0), ("$sb", cd.ShowBottom ? 1 : 0), ("$l", cd.Lunar ? 1 : 0), ("$u", Clock.NowMs));
         cmd.ExecuteNonQuery();
     }
 
@@ -751,16 +756,26 @@ public sealed class TimetableRepository(DeskCalDb db, IClock clock) : RepoBase(d
         }.Sanitized();
     }
 
+    /// <summary>Settings key holding when the timetable (layout or squares) was last edited - what a sync compares. Not part of the layout.</summary>
+    public const string UpdatedAtKey = P + "updated_at";
+
     public void SaveConfig(SettingsStore s, TimetableConfig config)
     {
         var c = config.Sanitized();
-        s.SetInt(P + "periods", c.Periods);
-        s.SetString(P + "first_start", c.FirstStart.ToString("HH:mm", System.Globalization.CultureInfo.InvariantCulture));
-        s.SetInt(P + "class_min", c.ClassMinutes);
-        s.SetInt(P + "break_min", c.BreakMinutes);
-        s.SetInt(P + "lunch_after", c.LunchAfter);
-        s.SetInt(P + "lunch_min", c.LunchMinutes);
-        s.SetBool(P + "weekend", c.ShowWeekend);
+        var inv = System.Globalization.CultureInfo.InvariantCulture;
+        var values = new (string Key, string Value)[]
+        {
+            (P + "periods", c.Periods.ToString(inv)),
+            (P + "first_start", c.FirstStart.ToString("HH:mm", inv)),
+            (P + "class_min", c.ClassMinutes.ToString(inv)),
+            (P + "break_min", c.BreakMinutes.ToString(inv)),
+            (P + "lunch_after", c.LunchAfter.ToString(inv)),
+            (P + "lunch_min", c.LunchMinutes.ToString(inv)),
+            (P + "weekend", c.ShowWeekend ? "1" : "0"),
+        };
+        if (values.All(v => s.GetString(v.Key) == v.Value)) return;          // saved again unchanged: not an edit
+        foreach (var (key, value) in values) s.SetString(key, value);
+        s.SetString(UpdatedAtKey, Clock.NowMs.ToString(inv));
     }
 
     public IReadOnlyList<TimetableCell> GetCells()
@@ -775,23 +790,39 @@ public sealed class TimetableRepository(DeskCalDb db, IClock clock) : RepoBase(d
     {
         subject = subject.Trim(); room = room.Trim();
         using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        int changed;
         if (subject.Length == 0 && room.Length == 0)
         {
-            using var del = Cmd(c, "DELETE FROM timetable_cells WHERE dow=$d AND period=$p", null, ("$d", (int)day), ("$p", period));
-            del.ExecuteNonQuery();
-            return;
+            using var del = Cmd(c, "DELETE FROM timetable_cells WHERE dow=$d AND period=$p", tx, ("$d", (int)day), ("$p", period));
+            changed = del.ExecuteNonQuery();
         }
-        using var cmd = Cmd(c,
-            "INSERT INTO timetable_cells(dow, period, subject, room, color) VALUES($d,$p,$s,$r,$c) " +
-            "ON CONFLICT(dow, period) DO UPDATE SET subject=$s, room=$r, color=$c", null,
-            ("$d", (int)day), ("$p", period), ("$s", subject), ("$r", room), ("$c", color));
-        cmd.ExecuteNonQuery();
+        else
+        {
+            using var cmd = Cmd(c,
+                "INSERT INTO timetable_cells(dow, period, subject, room, color) VALUES($d,$p,$s,$r,$c) " +
+                "ON CONFLICT(dow, period) DO UPDATE SET subject=$s, room=$r, color=$c " +
+                "WHERE subject IS NOT $s OR room IS NOT $r OR color IS NOT $c", tx,
+                ("$d", (int)day), ("$p", period), ("$s", subject), ("$r", room), ("$c", color));
+            changed = cmd.ExecuteNonQuery();
+        }
+        if (changed > 0) Touch(c, tx);
+        tx.Commit();
     }
 
     public void Clear()
     {
         using var c = Db.Open();
-        using var cmd = Cmd(c, "DELETE FROM timetable_cells");
+        using var tx = c.BeginTransaction();
+        using var cmd = Cmd(c, "DELETE FROM timetable_cells", tx);
+        if (cmd.ExecuteNonQuery() > 0) Touch(c, tx);
+        tx.Commit();
+    }
+
+    private void Touch(SqliteConnection c, SqliteTransaction tx)
+    {
+        using var cmd = Cmd(c, "INSERT INTO settings(key, value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=$v", tx,
+            ("$k", UpdatedAtKey), ("$v", Clock.NowMs.ToString(System.Globalization.CultureInfo.InvariantCulture)));
         cmd.ExecuteNonQuery();
     }
 }

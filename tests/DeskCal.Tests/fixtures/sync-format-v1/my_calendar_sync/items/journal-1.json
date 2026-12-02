@@ -1,0 +1,21 @@
+{
+  "id": "journal-1",
+  "day": "2026-12-08",
+  "content": "회의 회고\n- 결정: 다음 주 배포\n- 탭\t문자",
+  "done": false,
+  "sort": 0,
+  "bgColor": null,
+  "textColor": null,
+  "seriesId": null,
+  "countdownId": null,
+  "createdAt": 1765177200000,
+  "updatedAt": 1765180800000,
+  "reminders": [],
+  "tags": [
+    "tag-work"
+  ],
+  "kind": 1,
+  "rating": 4,
+  "metricValue": 2.5,
+  "sourceEventId": "event-weekly"
+}

@@ -1,0 +1,47 @@
+# M-DeskCal ↔ M-MobileCal 연동 진행판
+
+> 두 프로젝트의 개발 세션이 함께 보는 문서. **M-DeskCal 저장소가 주인**이고, M-MobileCal 세션은 아래 "4. 요청" 표에만 줄을 추가한다.
+> 설계 근거: `docs/MOBILE_ANDROID_PLAN.md` (M-DeskCal) · 실행 계획: `D:\Dev\M-MobileCal\docs\BUILD_PLAN.md` (M-MobileCal)
+
+---
+
+## 1. 역할
+
+| | M-DeskCal 세션 | M-MobileCal 세션 |
+|---|---|---|
+| 저장소 | `D:\Dev\M-DeskCal` | `D:\Dev\M-MobileCal` |
+| 맡는 것 | 공유 라이브러리(`DeskCal.Core`·`Data`·`Sync`·`Ai`), 동기화 형식(`docs/SYNC_FORMAT.md`), GitHub API 전송, 패키지 배포, 데스크톱 앱 | Android 앱(MAUI), 앱 전용 로직(`MobileCal.Services`), 폰 시험, APK 배포 |
+| 고치지 않는 것 | M-MobileCal 저장소의 파일 | M-DeskCal 저장소의 파일 (이 문서의 4장 표에 줄 추가만 허용) |
+
+## 2. 규칙
+
+1. **공유 코드는 M-DeskCal에서만 고친다.** 모바일에서 필요한 변경(버그, 공개 API 추가, Android 호환 문제)은 4장 표에 적거나 세션 메시지로 알린다. M-MobileCal에 복사해서 고치지 않는다.
+2. **동기화 형식은 `docs/SYNC_FORMAT.md`가 기준이다.** 형식을 바꾸는 변경은 계약 테스트(`SyncFormatContractTests`)와 정답 파일(`tests/DeskCal.Tests/fixtures/sync-format-v1/`)을 같은 커밋에서 갱신한다. 필드 추가는 같은 형식 버전 안에서, 의미 변경·삭제·폴더 구조 변경은 `format.json` 버전을 올린다.
+3. **공개 API나 형식이 바뀌면** M-DeskCal 세션이 5장 "변경 기록"에 적고, M-MobileCal 세션에 메시지를 보낸다.
+4. **참조 방식**: 개발 중 M-MobileCal은 `UseLocalDeskCal=true`로 `..\M-DeskCal\src\DeskCal.*`를 직접 참조한다. 따라서 M-DeskCal의 **커밋되지 않은 변경도 모바일 빌드에 바로 반영**된다 — 공유 코드를 고치는 중에는 3장 상태를 "작업 중"으로 표시한다. D4 이후 릴리스 빌드는 로컬 피드 패키지(`D:\Dev\packages`)를 쓴다.
+5. **커밋은 각 저장소에서 사용자 승인 후에만** 한다.
+
+## 3. D 트랙 진행 상태 (M-DeskCal)
+
+| 단계 | 상태 | 모바일에 주는 것 |
+|---|---|---|
+| D0 동기화 분리 | ✅ 구현·테스트 통과 (1003개), **커밋 대기** | `CalendarFolderSync`, `ICalendarFolderRemote`, `FolderSyncOptions`, `MemoryFolderRemote`(테스트용 계약 기준) |
+| D1 동기화 형식 명세·계약 테스트 | ✅ 2026-12-02, **커밋 대기** | `docs/SYNC_FORMAT.md`, 정답 파일 `tests/DeskCal.Tests/fixtures/sync-format-v1/`, `SyncFormatContractTests` |
+| D2 수정 시각 보완 (스키마 v12) | ✅ 2026-12-02, **커밋 대기** | 디데이·반복 규칙·시간표의 `updatedAt` (0이면 생략) |
+| D3 GitHub API 전송 | ⏳ 다음 작업 | `GitHubApiFolder` (P1의 전제) |
+| D4 패키지화 | ⏳ 대기 | `D:\Dev\packages`의 `DeskCal.*` 패키지 |
+| D5 데스크톱 빠른 동기화 | ⏳ 대기 | (데스크톱 쪽 개선) |
+
+## 4. 요청 (M-MobileCal → M-DeskCal)
+
+| # | 날짜 | 요청 | 이유 | 상태 |
+|---|---|---|---|---|
+| — | | (아직 없음) | | |
+
+## 5. 변경 기록 (M-DeskCal → M-MobileCal)
+
+| 날짜 | 변경 | 모바일 영향 |
+|---|---|---|
+| 2026-12-02 | D0: 병합 라운드를 전송과 분리 (`DeskCal.Sync`), git CLI 전송은 `DeskCal.Sync.Git`으로 이동 | 모바일은 `DeskCal.Sync.Git`을 참조하지 않는다 |
+| 2026-12-02 | D1: 동기화 형식 v1 명세(`docs/SYNC_FORMAT.md`)와 정답 파일·계약 테스트 추가. 공개 API 추가: `CalendarFolderLayout.KindOfPath` 등 | P0 자체 점검 화면이 정답 파일을 쓸 수 있음 (경로는 명세 8장) |
+| 2026-12-02 | D2: **DB 스키마 v12** — `countdowns.updated_at`, `item_series.updated_at`, 설정 `timetable.updated_at`. 동기화 레코드에 `updatedAt`(0이면 생략). `TimetableRepository.UpdatedAtKey` 추가, `CountdownRepository.Upsert`·`TimetableRepository.SetCell/SaveConfig/Clear`는 값이 바뀔 때만 시각을 올림 | 모바일 DB도 `Migrate()`로 v12가 됨. v12 DB는 v11 이하 프로그램이 열지 못함(데스크톱 구버전과 같은 DB 파일을 공유하지 말 것 — 기기별 DB라 보통 해당 없음) |

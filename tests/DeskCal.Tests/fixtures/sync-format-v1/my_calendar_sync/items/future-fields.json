@@ -1,0 +1,26 @@
+{
+  "id": "future-fields",
+  "day": "2026-12-09",
+  "content": "새 버전이 만든 항목",
+  "done": false,
+  "sort": 0,
+  "bgColor": null,
+  "textColor": null,
+  "seriesId": null,
+  "countdownId": null,
+  "createdAt": 1765177200000,
+  "updatedAt": 1765177200000,
+  "reminders": [],
+  "futureFlag": true,
+  "zFutureMeta": {
+    "a": [
+      1,
+      2,
+      {
+        "b": null,
+        "y": true
+      }
+    ],
+    "z": 2
+  }
+}

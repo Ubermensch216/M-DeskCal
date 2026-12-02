@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+
+# Golden files of the sync folder format are compared byte for byte: never convert their line endings.
+tests/DeskCal.Tests/fixtures/** -text

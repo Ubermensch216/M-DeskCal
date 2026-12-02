@@ -1,0 +1,28 @@
+{
+  "id": "todo-basic",
+  "day": "2026-12-24",
+  "content": "선물 포장하기 \"빨간 리본\"",
+  "done": false,
+  "sort": 0,
+  "bgColor": "#FFE066",
+  "textColor": null,
+  "seriesId": null,
+  "countdownId": "cd-exam",
+  "createdAt": 1764547200000,
+  "updatedAt": 1764550800000,
+  "reminders": [
+    {
+      "offsetMinutes": 30,
+      "time": "09:00",
+      "sound": "chime"
+    },
+    {
+      "offsetMinutes": 0,
+      "time": "18:00",
+      "sound": null
+    }
+  ],
+  "tags": [
+    "tag-work"
+  ]
+}

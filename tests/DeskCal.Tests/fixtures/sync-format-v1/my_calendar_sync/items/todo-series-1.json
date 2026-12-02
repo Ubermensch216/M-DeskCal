@@ -1,0 +1,14 @@
+{
+  "id": "todo-series-1",
+  "day": "2026-12-07",
+  "content": "운동 30분",
+  "done": true,
+  "sort": 1,
+  "bgColor": null,
+  "textColor": "#D9480F",
+  "seriesId": "series-weekly",
+  "countdownId": null,
+  "createdAt": 1764547200000,
+  "updatedAt": 1765090800000,
+  "reminders": []
+}

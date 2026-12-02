@@ -1,0 +1,10 @@
+{
+  "id": "cd-exam",
+  "title": "자격증 시험",
+  "date": "2027-03-14",
+  "type": 4,
+  "showCard": true,
+  "showBottom": false,
+  "lunar": false,
+  "updatedAt": 1764720000000
+}

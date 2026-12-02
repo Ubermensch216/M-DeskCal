@@ -4,13 +4,6 @@ using System.Text;
 
 namespace DeskCal.Sync;
 
-/// <summary>A git command failed; <see cref="Exception.Message"/> is meant for the user, <see cref="Detail"/> is git's own output.</summary>
-public sealed class GitException(string message, string? detail = null, bool isTransientNetwork = false) : Exception(message)
-{
-    public string? Detail { get; } = detail;
-    public bool IsTransientNetwork { get; } = isTransientNetwork;
-}
-
 public sealed record GitResult(int Exit, string Out, string Err)
 {
     public bool Ok => Exit == 0;

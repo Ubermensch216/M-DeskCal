@@ -60,9 +60,9 @@ public sealed class ItemSeriesRepository(DeskCalDb db, IClock clock, Func<DateOn
         var remind = Format(Reminders(c, tx, itemId));
         var (rrule, ext) = rule.ToColumns(start);
         Exec(c, tx,
-            "INSERT INTO item_series(id, rrule, ext_rule, start_day, remind, generated_until) VALUES($i,$r,$e,$s,$m,$g) " +
-            "ON CONFLICT(id) DO UPDATE SET rrule=$r, ext_rule=$e, start_day=$s, remind=$m, generated_until=$g",
-            ("$i", seriesId), ("$r", rrule), ("$e", ext), ("$s", item.Day), ("$m", remind), ("$g", item.Day));
+            "INSERT INTO item_series(id, rrule, ext_rule, start_day, remind, generated_until, updated_at) VALUES($i,$r,$e,$s,$m,$g,$u) " +
+            "ON CONFLICT(id) DO UPDATE SET rrule=$r, ext_rule=$e, start_day=$s, remind=$m, generated_until=$g, updated_at=$u",
+            ("$i", seriesId), ("$r", rrule), ("$e", ext), ("$s", item.Day), ("$m", remind), ("$g", item.Day), ("$u", Clock.NowMs));
 
         int made = Fill(c, tx, seriesId, rule, start, item.Day, item.Content, item.BgColor, item.TextColor, Parse(remind), today, item.Id);
         tx.Commit();

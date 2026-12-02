@@ -225,5 +225,11 @@ internal static class Migrations
         ALTER TABLE items ADD COLUMN metric_value REAL;
         ALTER TABLE items ADD COLUMN source_event_id TEXT;
         """,
+        // v12: when D-days and to-do repeat rules were last edited, so a sync keeps the later edit (the timetable's time lives in
+        // settings as "timetable.updated_at"). Existing rows start at 0 - "unknown" - so every device writes the same record text.
+        """
+        ALTER TABLE countdowns ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE item_series ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+        """,
     ];
 }

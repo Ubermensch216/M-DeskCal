@@ -1,0 +1,8 @@
+{
+  "id": "series-weekly",
+  "rrule": "FREQ=WEEKLY;BYDAY=MO",
+  "extRule": null,
+  "startDay": "2026-12-07",
+  "remind": "10@07:00",
+  "updatedAt": 1765090800000
+}

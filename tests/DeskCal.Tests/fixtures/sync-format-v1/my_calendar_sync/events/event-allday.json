@@ -1,0 +1,18 @@
+{
+  "id": "event-allday",
+  "title": "제주 여행",
+  "body": "",
+  "start": "2026-12-26",
+  "end": "2026-12-28",
+  "allDay": true,
+  "tz": null,
+  "rrule": null,
+  "extRule": null,
+  "status": 1,
+  "color": null,
+  "countdownId": "cd-trip",
+  "createdAt": 1764547200000,
+  "updatedAt": 1764547200000,
+  "exceptions": [],
+  "reminders": []
+}
