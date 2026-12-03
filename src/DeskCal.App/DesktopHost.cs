@@ -27,9 +27,26 @@ internal static class DesktopHost
         ex = (ex & ~WS_EX_TOPMOST) | WS_EX_TOOLWINDOW; // no taskbar button / Alt+Tab entry
         SetWindowLongPtr(hwnd, GWL_EXSTYLE, ex);
 
-        bool ok = SetWindowPos(hwnd, ZOrderAboveDesktop(hwnd), screenRect.X, screenRect.Y,
-                               screenRect.Width, screenRect.Height, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        LastDiagnostics = $"pin ok={ok} progman=0x{FindWindow("Progman", null):X} rect={screenRect}";
+        // Position/size and Z-order are set in separate calls. Right after Windows starts, placing the window in the Z-order can be
+        // refused (the window just above the desktop may belong to a process we may not order against); done in one call, that
+        // refusal also dropped the move and resize, and the board came up at its default 640x480. Our own window can always be moved.
+        bool moved = MoveTo(hwnd, screenRect);
+        bool ordered = SetWindowPos(hwnd, ZOrderAboveDesktop(hwnd), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        int zErr = ordered ? 0 : Marshal.GetLastWin32Error();
+        var now = GetScreenRect(window);
+        LastDiagnostics = $"pin ok={moved} zorder={ordered}{(ordered ? "" : $" err={zErr}")} progman=0x{FindWindow("Progman", null):X} rect={screenRect}" +
+                          (now == screenRect ? "" : $" actual={now}");
+        return moved;   // the 1 s timer re-asserts the Z-order (Repin) if it was refused here
+    }
+
+    /// <summary>Move and size without touching the Z-order. Moving onto a monitor with another DPI makes WPF resize the window
+    /// to keep its scale (WM_DPICHANGED); the saved rect is in physical pixels, so it is applied once more in that case.</summary>
+    private static bool MoveTo(nint hwnd, RectInt r)
+    {
+        const uint flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        bool ok = SetWindowPos(hwnd, 0, r.X, r.Y, r.Width, r.Height, flags);
+        if (ok && GetWindowRect(hwnd, out var a) && (a.Left != r.X || a.Top != r.Y || a.Right - a.Left != r.Width || a.Bottom - a.Top != r.Height))
+            ok = SetWindowPos(hwnd, 0, r.X, r.Y, r.Width, r.Height, flags);
         return ok;
     }
 
@@ -143,7 +160,7 @@ internal static class DesktopHost
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindow(string? cls, string? title);
     [DllImport("user32.dll")] private static extern nint GetWindow(nint hwnd, uint cmd);
-    [DllImport("user32.dll")] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(nint hwnd, nint after, int x, int y, int cx, int cy, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out RECT rect);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] private static extern long GetWindowLongPtr(nint hwnd, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")] private static extern long SetWindowLongPtr(nint hwnd, int index, long value);
