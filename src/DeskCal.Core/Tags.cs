@@ -84,19 +84,17 @@ public static class TagPresets
 /// Pure parsing, normalization, and formatting rules for inline <c>#tag</c> syntax.
 /// Rules:
 /// - Tags start with <c>#</c> at string start or after whitespace/opening punctuation (not inside URLs or words).
-/// - Tag name must start with a Unicode letter or underscore (so <c>#3층</c>, <c>#2026</c>, <c>#1</c> are ignored).
-/// - Allowed characters: Unicode letters, digits, <c>_</c>, <c>-</c>, <c>/</c>; max 32 chars.
+/// - Tag name cannot start with a decimal digit (so <c>#3층</c>, <c>#2026</c>, <c>#1</c> are ignored), <c>#</c>, or <c>/</c>.
+/// - Allowed characters: letters, digits, symbols, emojis, and special characters — excluding whitespace, control chars,
+///   <c>,</c>, <c>;</c>, and consecutive <c>//</c>; max 32 chars.
 /// - Escaped <c>\#word</c> stays literal <c>#word</c> in cleaned text.
 /// </summary>
 public static partial class TagSyntax
 {
     public const int MaxNameLength = 32;
 
-    [GeneratedRegex(@"^[\p{L}_][\p{L}\p{N}_\-/]{0,31}$", RegexOptions.Compiled)]
-    private static partial Regex ValidNameRx();
-
-    // Matches URLs first (to skip them), then escaped \#, then candidate #tag preceded by start or whitespace/open-bracket.
-    [GeneratedRegex(@"(?:https?://\S+|www\.\S+)|(?<esc>\\#)|(?<=^|[\s(\[\{,;/])#(?<tag>[\p{L}_][\p{L}\p{N}_\-/]*)", RegexOptions.Compiled)]
+    // Matches URLs first (to skip them), then escaped \#, then candidate #tag preceded by start or whitespace/open-bracket/separator.
+    [GeneratedRegex(@"(?:https?://\S+|www\.\S+)|(?<esc>\\#)|(?<=^|[\s(\[\{,;/])#(?<tag>[^\s\p{Cc},;#/\p{Nd}][^\s\p{Cc},;]*)", RegexOptions.Compiled)]
     private static partial Regex TokenRx();
 
     [GeneratedRegex(@"[ \t]{2,}", RegexOptions.Compiled)]
@@ -109,8 +107,11 @@ public static partial class TagSyntax
         string s = raw.Trim().TrimStart('#').Normalize(NormalizationForm.FormC);
         s = s.Trim('/');
         if (s.Length == 0 || s.Length > MaxNameLength) return null;
+        if (s[0] == '#' || char.IsDigit(s[0])) return null;
         if (s.Contains("//", StringComparison.Ordinal)) return null;
-        return ValidNameRx().IsMatch(s) ? s : null;
+        foreach (char c in s)
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c is ',' or ';') return null;
+        return s;
     }
 
     public static bool IsValidName(string? raw) => NormalizeName(raw) is not null;
@@ -150,18 +151,56 @@ public static partial class TagSyntax
                 // URL match: keep verbatim
                 continue;
             }
-            string? norm = NormalizeName(m.Groups["tag"].Value);
+            string rawTag = TrimUnmatchedClosingBrackets(text, m.Index, m.Groups["tag"].Value);
+            string? norm = NormalizeName(rawTag);
             if (norm is null) continue;
 
             if (seen.Add(CanonicalKey(norm))) tags.Add(norm);
             sb.Append(text, last, m.Index - last);
-            last = m.Index + m.Length;
+            last = m.Index + 1 + rawTag.Length;
         }
         sb.Append(text, last, text.Length - last);
 
         // Collapse duplicate spaces left behind where tags were stripped, preserving intentional newlines.
         string cleaned = MultiSpaceRx().Replace(sb.ToString(), " ").Trim();
         return new TagParseResult(cleaned, tags);
+    }
+
+    private static string TrimUnmatchedClosingBrackets(string fullText, int hashIndex, string rawTag)
+    {
+        int len = rawTag.Length;
+        while (len > 0)
+        {
+            char close = rawTag[len - 1];
+            char open = close switch { ')' => '(', ']' => '[', '}' => '{', _ => '\0' };
+            if (open == '\0') break;
+            if (!HasExcessClosing(rawTag.AsSpan(0, len), open, close)) break;
+            if (!HasUnclosedOpening(fullText.AsSpan(0, hashIndex), open, close)) break;
+            len--;
+        }
+        return len == rawTag.Length ? rawTag : rawTag[..len];
+    }
+
+    private static bool HasExcessClosing(ReadOnlySpan<char> span, char open, char close)
+    {
+        int balance = 0;
+        foreach (char c in span)
+        {
+            if (c == open) balance++;
+            else if (c == close) balance--;
+        }
+        return balance < 0;
+    }
+
+    private static bool HasUnclosedOpening(ReadOnlySpan<char> before, char open, char close)
+    {
+        int balance = 0;
+        foreach (char c in before)
+        {
+            if (c == open) balance++;
+            else if (c == close && balance > 0) balance--;
+        }
+        return balance > 0;
     }
 
     /// <summary>Append #tag tokens to content for inline editing (e.g. "아침 달리기 #운동 #건강").</summary>
@@ -187,16 +226,19 @@ public static partial class TagSyntax
         if (string.IsNullOrEmpty(text) || caretIndex <= 0) return null;
         int pos = Math.Min(caretIndex, text.Length);
         int i = pos - 1;
-        while (i >= 0 && !char.IsWhiteSpace(text[i]) && text[i] is not ('(' or '[' or '{' or ',' or ';'))
+        while (i >= 0 && !char.IsWhiteSpace(text[i]) && !char.IsControl(text[i]) && text[i] is not (',' or ';'))
         {
             if (text[i] == '#')
             {
-                // Must not be escaped or glued to a word/URL
+                // Must not be escaped
                 if (i > 0 && text[i - 1] == '\\') return null;
-                if (i > 0 && !char.IsWhiteSpace(text[i - 1]) && text[i - 1] is not ('(' or '[' or '{' or ',' or ';')) return null;
-                string prefix = text[(i + 1)..pos];
-                if (prefix.Length > 0 && !char.IsLetter(prefix[0]) && prefix[0] != '_') return null;
-                return (i, prefix);
+                // Preceded by start or token boundary -> this '#' starts the tag (otherwise it's an internal '#' like #C#)
+                if (i == 0 || char.IsWhiteSpace(text[i - 1]) || text[i - 1] is '(' or '[' or '{' or ',' or ';')
+                {
+                    string prefix = text[(i + 1)..pos];
+                    if (prefix.Length > 0 && (char.IsDigit(prefix[0]) || prefix[0] is '#' or '/')) return null;
+                    return (i, prefix);
+                }
             }
             i--;
         }

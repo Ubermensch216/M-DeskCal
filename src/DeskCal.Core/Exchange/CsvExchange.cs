@@ -111,7 +111,7 @@ public static class CsvExchange
 
             string id = Get(r, "id");
             var reminders = ParseReminders(Get(r, "reminders"), line, warnings);
-            var rowTags = Get(r, "tags").Split([';', ',', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            var rowTags = Get(r, "tags").Split([';', ','], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
                 .Select(TagSyntax.NormalizeName).Where(n => n is not null).Cast<string>().ToList();
 
             if (isEvent == false)

@@ -10,12 +10,33 @@ public class TagSyntaxTests
     [InlineData("#운동", "운동")]
     [InlineData("  #업무/프로젝트A  ", "업무/프로젝트A")]
     [InlineData("#Work_1-a", "Work_1-a")]
+    [InlineData("C++", "C++")]
+    [InlineData("#C#", "C#")]
+    [InlineData(".NET", ".NET")]
+    [InlineData("Node.js", "Node.js")]
+    [InlineData("R&D", "R&D")]
+    [InlineData("UI|UX", "UI|UX")]
+    [InlineData("업무·회의", "업무·회의")]
+    [InlineData("업무(A)", "업무(A)")]
+    [InlineData("[긴급]", "[긴급]")]
+    [InlineData("(개인)", "(개인)")]
+    [InlineData("★중요", "★중요")]
+    [InlineData("!긴급", "!긴급")]
+    [InlineData("@집", "@집")]
+    [InlineData("업무:1", "업무:1")]
+    [InlineData("일상~", "일상~")]
+    [InlineData("할인50%", "할인50%")]
+    [InlineData("🔥집중", "🔥집중")]
     [InlineData("#3층", null)]
     [InlineData("#2026", null)]
     [InlineData("", null)]
     [InlineData("###", null)]
+    [InlineData("#/#", null)]
     [InlineData("#a//b", null)]
     [InlineData("#공백 포함", null)]
+    [InlineData("업무,회의", null)]
+    [InlineData("업무;회의", null)]
+    [InlineData("줄\n바꿈", null)]
     public void NormalizeName_validates_and_normalizes(string input, string? expected) =>
         Assert.Equal(expected, TagSyntax.NormalizeName(input));
 
@@ -25,6 +46,49 @@ public class TagSyntaxTests
         var r = TagSyntax.Parse("#운동 아침 달리기 #건강 https://example.com/a#sec #3층 \\#문자 그대로");
         Assert.Equal("아침 달리기 https://example.com/a#sec #3층 #문자 그대로", r.CleanText);
         Assert.Equal(["운동", "건강"], r.TagNames);
+    }
+
+    [Fact]
+    public void Parse_supports_special_characters_and_balanced_brackets()
+    {
+        var r = TagSyntax.Parse("개발 #C++ #C# #.NET #R&D #업무(A) #[긴급] #★중요 #업무·회의");
+        Assert.Equal("개발", r.CleanText);
+        Assert.Equal(["C++", "C#", ".NET", "R&D", "업무(A)", "[긴급]", "★중요", "업무·회의"], r.TagNames);
+
+        var enclosed = TagSyntax.Parse("회의 (#업무) [#건강] {#개인}");
+        Assert.Equal("회의 () [] {}", enclosed.CleanText);
+        Assert.Equal(["업무", "건강", "개인"], enclosed.TagNames);
+
+        var nested = TagSyntax.Parse("회의 (#업무(A)) [#[긴급]]");
+        Assert.Equal("회의 () []", nested.CleanText);
+        Assert.Equal(["업무(A)", "[긴급]"], nested.TagNames);
+
+        var comma = TagSyntax.Parse("할일 #운동, #건강; #C++");
+        Assert.Equal(["운동", "건강", "C++"], comma.TagNames);
+
+        var ignored = TagSyntax.Parse("### 제목 #/settings #3층 C# 공부");
+        Assert.Equal("### 제목 #/settings #3층 C# 공부", ignored.CleanText);
+        Assert.Empty(ignored.TagNames);
+    }
+
+    [Theory]
+    [InlineData("C++")]
+    [InlineData("C#")]
+    [InlineData(".NET")]
+    [InlineData("R&D")]
+    [InlineData("UI|UX")]
+    [InlineData("업무(A)")]
+    [InlineData("[긴급]")]
+    [InlineData("★중요")]
+    [InlineData("!긴급")]
+    [InlineData(":)")]
+    [InlineData("🔥집중")]
+    public void FormatInline_and_Parse_roundtrip_special_character_tags(string tagName)
+    {
+        string formatted = TagSyntax.FormatInline("할 일", [tagName]);
+        var parsed = TagSyntax.Parse(formatted);
+        Assert.Equal("할 일", parsed.CleanText);
+        Assert.Equal([tagName], parsed.TagNames);
     }
 
     [Fact]
@@ -44,9 +108,17 @@ public class TagSyntaxTests
         Assert.Equal("아침 달리기 #운동 #건강", TagSyntax.FormatInline("아침 달리기", ["운동", "건강"]));
         Assert.Equal((7, "운"), TagSyntax.FindActiveHashToken("아침 달리기 #운", 9));
         Assert.Equal((0, ""), TagSyntax.FindActiveHashToken("#", 1));
+        Assert.Equal((3, "C#"), TagSyntax.FindActiveHashToken("개발 #C#", 6));
+        Assert.Equal((3, "C++"), TagSyntax.FindActiveHashToken("개발 #C++", 7));
+        Assert.Equal((0, "[긴"), TagSyntax.FindActiveHashToken("#[긴", 3));
+        Assert.Equal((0, "업무(A"), TagSyntax.FindActiveHashToken("#업무(A", 5));
+        Assert.Equal((0, "★"), TagSyntax.FindActiveHashToken("#★", 2));
+        Assert.Equal((1, "운"), TagSyntax.FindActiveHashToken("(#운", 3));
         Assert.Null(TagSyntax.FindActiveHashToken("https://a.com/#x", 16));
         Assert.Null(TagSyntax.FindActiveHashToken("층수 #3", 5));
         Assert.Null(TagSyntax.FindActiveHashToken("\\#운", 3));
+        Assert.Null(TagSyntax.FindActiveHashToken("###", 3));
+        Assert.Null(TagSyntax.FindActiveHashToken("#/a", 3));
     }
 }
 
@@ -296,5 +368,50 @@ public sealed class TagRepositoryTests : IDisposable
         Assert.True(j1B.IsJournal);
         Assert.Equal(5, j1B.Rating);
         Assert.Equal(40, j1B.MetricValue);
+    }
+
+    [Fact]
+    public void Special_character_tags_roundtrip_across_repo_search_sync_and_exchange()
+    {
+        var cpp = _tags.Create("C++", "#4C8DFF");
+        var csharp = _tags.Create("C#", "#34C759");
+        var uiux = _tags.Create("UI|UX", "#FF9500");
+        var urgent = _tags.Create("[긴급]", "#FF3B30");
+        var bs = _tags.Create(@"a\b", "#AF52DE");
+
+        var ev = _f.Events.Add("스터디", "2026-11-30T10:00", "2026-11-30T11:00");
+        var it = _f.Items.Add("2026-11-30", "배포 준비");
+        _tags.SetEntityTags(EntityNames.Event, ev.Id, [cpp.Id, csharp.Id, uiux.Id]);
+        _tags.SetEntityTags(EntityNames.Item, it.Id, [urgent.Id, bs.Id]);
+
+        // Search and Korean query
+        var search = new SearchService(_f.Items, _f.Events, null, _tags);
+        Assert.Single(search.Run(new SearchQuery("#C++")));
+        Assert.Single(search.Run(new SearchQuery("#C#")));
+        Assert.Single(search.Run(new SearchQuery("#[긴급]")));
+
+        var qr = DeskCal.Ai.Intent.KoreanQueryParser.Parse("이번 주 #C++ 일정 보여줘", new DateOnly(2026, 11, 30), DayOfWeek.Monday)!;
+        Assert.Equal(["C++"], qr.TagNames);
+        Assert.Single(new DeskCal.Ai.Intent.QueryService(_f.Events, _f.Items, tags: _tags).Run(qr));
+
+        // Sync snapshot roundtrip
+        using var b = new DbFixture();
+        var snapA = new CalendarSnapshot(_f.Db, _f.Clock, _f.TempFile("h.json"));
+        var snapB = new CalendarSnapshot(b.Db, b.Clock, b.TempFile("h.json"));
+        var applied = snapB.Apply(snapA.Collect().Docs.Values.ToList(), [], new Dictionary<string, string>());
+        Assert.Empty(applied.Skipped);
+        var tagsB = new TagRepository(b.Db, b.Clock);
+        Assert.Equal(["C++", "C#", "UI|UX"], tagsB.GetEntityTags(EntityNames.Event, ev.Id).Select(t => t.Name).ToList());
+        Assert.Equal(["[긴급]", @"a\b"], tagsB.GetEntityTags(EntityNames.Item, it.Id).Select(t => t.Name).ToList());
+
+        // ICS / CSV / JSON exchange roundtrip
+        var bundle = new ExchangeService(_f.Db, _f.Clock).Collect();
+        var fromIcs = DeskCal.Core.Exchange.IcsExchange.Read(DeskCal.Core.Exchange.IcsExchange.Write(bundle, DateTime.UtcNow));
+        Assert.Equal(["C++", "C#", "UI|UX"], fromIcs.Bundle.Events.Single().Tags);
+        Assert.Equal(["[긴급]", @"a\b"], fromIcs.Bundle.Items.Single().Tags);
+
+        var fromCsv = DeskCal.Core.Exchange.CsvExchange.Read(DeskCal.Core.Exchange.CsvExchange.Write(bundle));
+        Assert.Equal(["C++", "C#", "UI|UX"], fromCsv.Bundle.Events.Single().Tags);
+        Assert.Equal(["[긴급]", @"a\b"], fromCsv.Bundle.Items.Single().Tags);
     }
 }

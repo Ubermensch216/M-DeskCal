@@ -414,11 +414,28 @@ public static partial class IcsExchange
         var list = new List<string>();
         foreach (var p in c.Props.Where(p => p.Name == "CATEGORIES"))
         {
-            foreach (var raw in p.Value.Split(',', StringSplitOptions.RemoveEmptyEntries))
+            foreach (var raw in SplitUnescaped(p.Value, ','))
                 if (TagSyntax.NormalizeName(Unescape(raw)) is { } n && !list.Contains(n, StringComparer.OrdinalIgnoreCase))
                     list.Add(n);
         }
         return list;
+    }
+
+    private static IEnumerable<string> SplitUnescaped(string s, char sep)
+    {
+        int start = 0;
+        bool escaped = false;
+        for (int i = 0; i < s.Length; i++)
+        {
+            if (escaped) { escaped = false; continue; }
+            if (s[i] == '\\') { escaped = true; continue; }
+            if (s[i] == sep)
+            {
+                if (i > start) yield return s[start..i];
+                start = i + 1;
+            }
+        }
+        if (start < s.Length) yield return s[start..];
     }
 
     private static List<ExReminder> Alarms(Comp c, bool allDay, string label, Context ctx)

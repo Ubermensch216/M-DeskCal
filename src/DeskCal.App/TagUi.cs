@@ -266,7 +266,7 @@ internal static class TagPickerPopup
             string? norm = TagSyntax.NormalizeName(raw);
             if (norm is null)
             {
-                errText.Text = "주제 이름은 글자로 시작하는 1~32자여야 합니다.";
+                errText.Text = "주제 이름은 1~32자여야 합니다 (공백·쉼표·세미콜론·숫자로 시작 제외).";
                 errText.Visibility = Visibility.Visible;
                 return;
             }
@@ -444,7 +444,7 @@ internal static class TagEditDialog
         void Save()
         {
             string? norm = TagSyntax.NormalizeName(nameBox.Text);
-            if (norm is null) { err.Text = "주제 이름은 글자로 시작하는 1~32자여야 합니다 (공백·특수문자 제외)."; return; }
+            if (norm is null) { err.Text = "주제 이름은 1~32자여야 합니다 (공백·쉼표·세미콜론·숫자로 시작·'//' 제외)."; return; }
             string color = TagRepository.CleanHex(colorBox.Text) ?? selectedColor;
             string? icon = string.IsNullOrWhiteSpace(iconBox.Text) ? null : iconBox.Text.Trim();
             TagGoal? goal = null;

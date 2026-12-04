@@ -325,7 +325,8 @@ internal static class TagDetailWindow
         {
             var tag = CurrentTag();
             var entries = GatherTimeline(tag);
-            var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "Markdown 파일|*.md", FileName = $"M-DeskCal-{tag.Name}-일지.md" };
+            string safeName = string.Concat(tag.Name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
+            var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "Markdown 파일|*.md", FileName = $"M-DeskCal-{safeName}-일지.md" };
             if (dlg.ShowDialog(win) != true) return;
             string[] dow = ["일", "월", "화", "수", "목", "금", "토"];
             var sb = new StringBuilder();
