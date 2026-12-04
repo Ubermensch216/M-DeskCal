@@ -18,6 +18,7 @@ using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 using MessageBox = System.Windows.MessageBox;
 using Orientation = System.Windows.Controls.Orientation;
 using Path = System.Windows.Shapes.Path;
+using TextBox = System.Windows.Controls.TextBox;
 
 namespace DeskCal.App;
 
@@ -85,6 +86,17 @@ public partial class EventEditorWindow : Window
     private readonly List<(string Label, string ShortLabel, int? Offset)> _reminderItems = [..ReminderPresets];
     private readonly IReadOnlyList<ReminderSpec> _extraReminders = [];
     private readonly CheckBox[] _weekdayBoxes = new CheckBox[7];
+    private static readonly (string Label, int? Minutes)[] QuickDurations =
+    [
+        ("30분", 30),
+        ("1시간", 60),
+        ("1시간 30분", 90),
+        ("2시간", 120),
+        ("3시간", 180),
+        ("종료 없음", null),
+    ];
+
+    private readonly List<(Button Btn, int? Minutes)> _durationChips = [];
     private readonly List<(Button Btn, int Index)> _repeatChips = [];
     private readonly List<(Button Btn, int Index)> _reminderChips = [];
     private readonly List<(Border Tile, Path Icon, TextBlock Label, CountdownType Type)> _ddayTypeTiles = [];
@@ -126,6 +138,7 @@ public partial class EventEditorWindow : Window
         MonthlyModeBox.Items.Add(""); MonthlyModeBox.Items.Add("");
 
         BuildWeekdayCircles();
+        BuildQuickDurationChips();
         BuildQuickRepeatChips();
         BuildQuickReminderChips();
         BuildDdayTypeTiles();
@@ -213,6 +226,19 @@ public partial class EventEditorWindow : Window
             else if (i == 6) box.Foreground = UiColors.Frozen(Color.FromRgb(0x25, 0x63, 0xEB));
             _weekdayBoxes[i] = box;
             WeekdayRow.Children.Add(box);
+        }
+    }
+
+    private void BuildQuickDurationChips()
+    {
+        var style = (Style)FindResource("QuickChip");
+        foreach (var (label, minutes) in QuickDurations)
+        {
+            var btn = new Button { Content = label, Style = style };
+            int? captured = minutes;
+            btn.Click += (_, _) => ApplyQuickDuration(captured);
+            _durationChips.Add((btn, captured));
+            DurationChips.Children.Add(btn);
         }
     }
 
@@ -343,7 +369,9 @@ public partial class EventEditorWindow : Window
         bool hasReminder = ReminderBox.SelectedIndex > 0;
 
         // Date/Time controls
+        StartTimeWrap.IsEnabled = EndTimeWrap.IsEnabled = !allDay;
         StartTime.IsEnabled = EndTime.IsEnabled = !allDay;
+        QuickDurationRow.Visibility = allDay ? Visibility.Collapsed : Visibility.Visible;
         ClearEndDateBtn.Visibility = EndDate.SelectedDate is not null ? Visibility.Visible : Visibility.Collapsed;
         UpdateHeaderAndDuration(allDay);
 
@@ -404,21 +432,26 @@ public partial class EventEditorWindow : Window
         string dow = ItemDialog.DayName(sd.DayOfWeek);
         HeaderDateSummary.Text = $"{sd:yyyy년 M월 d일} ({dow})";
 
+        ClearEndTimeBtn.Visibility = !allDay && !string.IsNullOrWhiteSpace(EndTime.Text) ? Visibility.Visible : Visibility.Collapsed;
+
         string? dur = null;
+        int? activeDurationMins = null;
+        bool hasEmptyEndTime = !allDay && string.IsNullOrWhiteSpace(EndTime.Text);
         DateOnly? ed = EndDate.SelectedDate is { } edt ? DateOnly.FromDateTime(edt) : null;
         if (allDay)
         {
             if (ed is { } e && e > sd) dur = $"{e.DayNumber - sd.DayNumber + 1}일간 · 종일";
             else dur = "하루 종일";
         }
-        else if (ReminderPlanner.TryParseClock(StartTime.Text, out var st))
+        else if (ClockInput.TryParse(StartTime.Text, out var st))
         {
             var endDay = ed ?? sd;
-            if (ReminderPlanner.TryParseClock(EndTime.Text, out var et))
+            if (ClockInput.TryParse(EndTime.Text, out var et))
             {
                 var span = endDay.ToDateTime(et) - sd.ToDateTime(st);
                 if (span > TimeSpan.Zero)
                 {
+                    activeDurationMins = (int)Math.Round(span.TotalMinutes);
                     if (span.Days > 0)
                         dur = span.Hours > 0 ? $"{span.Days}일 {span.Hours}시간" : $"{span.Days}일간";
                     else if (span.Hours > 0 && span.Minutes > 0)
@@ -438,6 +471,8 @@ public partial class EventEditorWindow : Window
                 dur = $"{st:HH:mm}";
             }
         }
+
+        UpdateDurationChipSelection(hasEmptyEndTime, activeDurationMins);
 
         if (string.IsNullOrEmpty(dur))
         {
@@ -710,6 +745,187 @@ public partial class EventEditorWindow : Window
         UpdateUi();
     }
 
+    private void UpdateDurationChipSelection(bool hasEmptyEndTime, int? activeDurationMins)
+    {
+        var bgBrush = UiColors.Frozen(Color.FromRgb(0xEF, 0xF6, 0xFF));
+        var borderBrush = UiColors.Frozen(Color.FromRgb(0x93, 0xC5, 0xFD));
+        var fgBrush = UiColors.Frozen(Color.FromRgb(0x1D, 0x4E, 0xD8));
+        foreach (var (btn, mins) in _durationChips)
+        {
+            bool sel = mins is null ? hasEmptyEndTime : (activeDurationMins == mins);
+            btn.Background = sel ? bgBrush : ModernUi.CardAltBrush;
+            btn.BorderBrush = sel ? borderBrush : ModernUi.LineBrush;
+            btn.Foreground = sel ? fgBrush : ModernUi.MutedBrush;
+        }
+    }
+
+    private void ApplyQuickDuration(int? minutes)
+    {
+        if (AllDayBox.IsChecked == true) return;
+        if (minutes is null)
+        {
+            EndTime.Text = "";
+            UpdateHeaderAndDuration(false);
+            return;
+        }
+        if (!ClockInput.TryParse(StartTime.Text, out var start))
+        {
+            start = new TimeOnly(9, 0);
+            StartTime.Text = ClockInput.Format(start);
+        }
+        var (endTime, dayOffset) = ClockInput.AddDuration(start, minutes.Value);
+        ApplyEndTimeWithDayOffset(endTime, dayOffset);
+    }
+
+    private void ApplyEndTimeWithDayOffset(TimeOnly endTime, int dayOffset)
+    {
+        EndTime.Text = ClockInput.Format(endTime);
+        if (dayOffset > 0)
+            EndDate.SelectedDate = CurrentStartDate.AddDays(dayOffset).ToDateTime(TimeOnly.MinValue);
+        else if (EndDate.SelectedDate is { } ed && DateOnly.FromDateTime(ed) == CurrentStartDate)
+            EndDate.SelectedDate = null;
+        UpdateUi();
+    }
+
+    private void ApplyPickedStartTime(TimeOnly newStart)
+    {
+        // Preserve existing sub-day duration when shifting start time via picker or step.
+        int? keepDurationMins = null;
+        if (ClockInput.TryParse(StartTime.Text, out var oldStart)
+            && ClockInput.TryParse(EndTime.Text, out var oldEnd))
+        {
+            DateOnly sd = CurrentStartDate;
+            DateOnly? ed = EndDate.SelectedDate is { } edt ? DateOnly.FromDateTime(edt) : null;
+            var oldSpan = (ed ?? sd).ToDateTime(oldEnd) - sd.ToDateTime(oldStart);
+            if (oldSpan > TimeSpan.Zero && oldSpan < TimeSpan.FromDays(1))
+                keepDurationMins = (int)Math.Round(oldSpan.TotalMinutes);
+        }
+
+        StartTime.Text = ClockInput.Format(newStart);
+        if (keepDurationMins is > 0 and int dur)
+        {
+            var (shiftedEnd, dayOff) = ClockInput.AddDuration(newStart, dur);
+            EndTime.Text = ClockInput.Format(shiftedEnd);
+            EndDate.SelectedDate = dayOff > 0 ? CurrentStartDate.AddDays(dayOff).ToDateTime(TimeOnly.MinValue) : null;
+            UpdateUi();
+            return;
+        }
+        UpdateHeaderAndDuration(AllDayBox.IsChecked == true);
+    }
+
+    private void OpenTimePicker(TextBox box)
+    {
+        if (!box.IsEnabled) return;
+        if (ReferenceEquals(box, StartTime))
+        {
+            var initial = ClockInput.TryParse(StartTime.Text, out var s) ? s : new TimeOnly(9, 0);
+            TimePickerPopup.Show(StartTimeWrap, initial, TimePickerPresetKind.StartTime, ApplyPickedStartTime);
+        }
+        else if (ReferenceEquals(box, EndTime))
+        {
+            TimeOnly? refStart = ClockInput.TryParse(StartTime.Text, out var rs) ? rs : null;
+            var initial = ClockInput.TryParse(EndTime.Text, out var e)
+                ? e
+                : (refStart is { } st ? ClockInput.AddDuration(st, 60).EndTime : new TimeOnly(10, 0));
+            TimePickerPopup.Show(
+                EndTimeWrap,
+                initial,
+                TimePickerPresetKind.EndTime,
+                picked => { EndTime.Text = ClockInput.Format(picked); UpdateHeaderAndDuration(AllDayBox.IsChecked == true); },
+                onCleared: () => { EndTime.Text = ""; UpdateHeaderAndDuration(AllDayBox.IsChecked == true); },
+                referenceStart: refStart,
+                onDurationPicked: ApplyEndTimeWithDayOffset);
+        }
+        else if (ReferenceEquals(box, ReminderClock))
+        {
+            var initial = ClockInput.TryParse(ReminderClock.Text, out var r) ? r : ReminderPlanner.DefaultAllDayTime;
+            TimePickerPopup.Show(
+                ReminderClockWrap,
+                initial,
+                TimePickerPresetKind.Reminder,
+                picked => ReminderClock.Text = ClockInput.Format(picked));
+        }
+    }
+
+    private void StartTimePick_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; OpenTimePicker(StartTime); }
+    private void EndTimePick_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; OpenTimePicker(EndTime); }
+    private void ReminderClockPick_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; OpenTimePicker(ReminderClock); }
+
+    private void ClearEndTime_Click(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        EndTime.Text = "";
+        UpdateHeaderAndDuration(AllDayBox.IsChecked == true);
+    }
+
+    private void Time_LostFocus(object sender, KeyboardFocusChangedEventArgs e)
+    {
+        if (sender is TextBox box && ClockInput.TryParse(box.Text, out var parsed))
+        {
+            string formatted = ClockInput.Format(parsed);
+            if (box.Text != formatted) box.Text = formatted;
+        }
+    }
+
+    private void StepTimeBox(TextBox box, int direction)
+    {
+        var mods = Keyboard.Modifiers;
+        int step = (mods & ModifierKeys.Control) != 0 ? 60
+                 : (mods & ModifierKeys.Shift) != 0 ? 5
+                 : 15;
+
+        TimeOnly baseTime;
+        if (ClockInput.TryParse(box.Text, out var parsed))
+            baseTime = parsed;
+        else if (ReferenceEquals(box, EndTime) && ClockInput.TryParse(StartTime.Text, out var st))
+            baseTime = ClockInput.AddDuration(st, 60).EndTime;
+        else
+            baseTime = new TimeOnly(9, 0);
+
+        var next = ClockInput.Step(baseTime, direction * step);
+        if (ReferenceEquals(box, StartTime))
+            ApplyPickedStartTime(next);
+        else
+            box.Text = ClockInput.Format(next);
+        box.CaretIndex = box.Text.Length;
+    }
+
+    private void Time_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not TextBox box) return;
+        if (e.Key == Key.F4 || (e.Key == Key.System && e.SystemKey == Key.Down && (Keyboard.Modifiers & ModifierKeys.Alt) != 0))
+        {
+            e.Handled = true;
+            OpenTimePicker(box);
+        }
+        else if (e.Key == Key.Up)
+        {
+            e.Handled = true;
+            StepTimeBox(box, +1);
+        }
+        else if (e.Key == Key.Down)
+        {
+            e.Handled = true;
+            StepTimeBox(box, -1);
+        }
+        else if (e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) == 0)
+        {
+            if (ClockInput.TryParse(box.Text, out var parsed))
+            {
+                box.Text = ClockInput.Format(parsed);
+                box.CaretIndex = box.Text.Length;
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void Time_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (sender is not TextBox box || !box.IsKeyboardFocused || e.Delta == 0) return;
+        e.Handled = true;
+        StepTimeBox(box, e.Delta > 0 ? +1 : -1);
+    }
+
     private void ClearEndDate_Click(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
@@ -780,11 +996,11 @@ public partial class EventEditorWindow : Window
         TimeOnly? st = null, et = null;
         if (!allDay)
         {
-            if (!ReminderPlanner.TryParseClock(StartTime.Text, out var s)) { error = "시작 시간을 HH:mm 형식으로 입력하세요. (예: 09:30)"; return false; }
+            if (!ClockInput.TryParse(StartTime.Text, out var s)) { error = "시작 시간을 HH:mm 형식으로 입력하세요. (예: 09:30, 1430)"; return false; }
             st = s;
             if (!string.IsNullOrWhiteSpace(EndTime.Text))
             {
-                if (!ReminderPlanner.TryParseClock(EndTime.Text, out var e)) { error = "종료 시간을 HH:mm 형식으로 입력하세요."; return false; }
+                if (!ClockInput.TryParse(EndTime.Text, out var e)) { error = "종료 시간을 HH:mm 형식으로 입력하세요."; return false; }
                 et = e;
             }
         }
@@ -828,8 +1044,8 @@ public partial class EventEditorWindow : Window
             string? custom = null;
             if (allDay)
             {
-                if (!ReminderPlanner.TryParseClock(ReminderClock.Text, out var rc)) { error = "알림 시각을 HH:mm 형식으로 입력하세요."; return false; }
-                custom = rc.ToString("HH:mm", CultureInfo.InvariantCulture);
+                if (!ClockInput.TryParse(ReminderClock.Text, out var rc)) { error = "알림 시각을 HH:mm 형식으로 입력하세요."; return false; }
+                custom = ClockInput.Format(rc);
             }
             reminders.Add(new ReminderSpec(offset, custom));
         }

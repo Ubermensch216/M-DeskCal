@@ -167,6 +167,25 @@
                     <Setter Property="BorderBrush" Value="#2F8CFF"/>
                     <Setter Property="BorderThickness" Value="1.5"/>
                 </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Background" Value="#F1F5F9"/>
+                    <Setter Property="Opacity" Value="0.6"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- Clickable Clock Picker Icon Button inside Time Box -->
+        <Style x:Key="TimePickBtn" TargetType="Border">
+            <Setter Property="Width" Value="24"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="CornerRadius" Value="6"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#EFF6FF"/>
+                </Trigger>
             </Style.Triggers>
         </Style>
 
@@ -611,7 +630,7 @@
                                 <ColumnDefinition Width="26"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="96"/>
+                                <ColumnDefinition Width="118"/>
                             </Grid.ColumnDefinitions>
                             <!-- Start green dot/arrow icon -->
                             <Viewbox Grid.Column="0" Width="16" Height="16" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="시작">
@@ -621,14 +640,24 @@
                             <Border Grid.Column="1" Style="{StaticResource FlatDateBox}" Margin="6,0,0,0">
                                 <DatePicker x:Name="StartDate" SelectedDateChanged="Date_Changed" ToolTip="시작 날짜"/>
                             </Border>
-                            <Grid Grid.Column="3">
-                                <TextBox x:Name="StartTime" Height="34" Padding="24,6,8,6" TextAlignment="Center"
-                                         ToolTip="시작 시각 (HH:mm)" TextChanged="Time_Changed"/>
-                                <Viewbox Width="13" Height="13" HorizontalAlignment="Left" Margin="9,0,0,0" IsHitTestVisible="False">
-                                    <Path Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l3.5 2"
-                                          Stroke="#94A3B8" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="24" Height="24"/>
-                                </Viewbox>
-                            </Grid>
+                            <Border x:Name="StartTimeWrap" Grid.Column="3" Style="{StaticResource FlatDateBox}" Padding="6,0,4,0">
+                                <DockPanel>
+                                    <Border x:Name="StartTimePickBtn" DockPanel.Dock="Right" Style="{StaticResource TimePickBtn}"
+                                            ToolTip="시각 선택기 열기 (Alt+↓)" MouseLeftButtonUp="StartTimePick_Click">
+                                        <Viewbox Width="13.5" Height="13.5">
+                                            <Path Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l3.5 2"
+                                                  Stroke="#2F8CFF" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="24" Height="24"/>
+                                        </Viewbox>
+                                    </Border>
+                                    <TextBox x:Name="StartTime" Style="{StaticResource BareTextBox}" Padding="2,4"
+                                             TextAlignment="Center" FontSize="13"
+                                             ToolTip="시작 시각 직접 입력 (예: 09:30, 1430, 오후 2시 · ↑↓/휠 조절 · Alt+↓ 선택기)"
+                                             TextChanged="Time_Changed"
+                                             LostKeyboardFocus="Time_LostFocus"
+                                             PreviewKeyDown="Time_PreviewKeyDown"
+                                             PreviewMouseWheel="Time_PreviewMouseWheel"/>
+                                </DockPanel>
+                            </Border>
                         </Grid>
 
                         <!-- End Row -->
@@ -637,7 +666,7 @@
                                 <ColumnDefinition Width="26"/>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="8"/>
-                                <ColumnDefinition Width="96"/>
+                                <ColumnDefinition Width="118"/>
                             </Grid.ColumnDefinitions>
                             <!-- End arrow/flag icon -->
                             <Viewbox Grid.Column="0" Width="15" Height="15" HorizontalAlignment="Center" VerticalAlignment="Center" ToolTip="종료 (비워 두면 같은 날)">
@@ -656,15 +685,39 @@
                                     <DatePicker x:Name="EndDate" SelectedDateChanged="Date_Changed" ToolTip="종료 날짜 (비워 두면 같은 날)"/>
                                 </DockPanel>
                             </Border>
-                            <Grid Grid.Column="3">
-                                <TextBox x:Name="EndTime" Height="34" Padding="24,6,8,6" TextAlignment="Center"
-                                         ToolTip="종료 시각 (HH:mm)" TextChanged="Time_Changed"/>
-                                <Viewbox Width="13" Height="13" HorizontalAlignment="Left" Margin="9,0,0,0" IsHitTestVisible="False">
-                                    <Path Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l3.5 2"
-                                          Stroke="#94A3B8" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="24" Height="24"/>
-                                </Viewbox>
-                            </Grid>
+                            <Border x:Name="EndTimeWrap" Grid.Column="3" Style="{StaticResource FlatDateBox}" Padding="6,0,4,0">
+                                <DockPanel>
+                                    <Border x:Name="EndTimePickBtn" DockPanel.Dock="Right" Style="{StaticResource TimePickBtn}"
+                                            ToolTip="시각 선택기 열기 (Alt+↓)" MouseLeftButtonUp="EndTimePick_Click">
+                                        <Viewbox Width="13.5" Height="13.5">
+                                            <Path Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l3.5 2"
+                                                  Stroke="#64748B" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="24" Height="24"/>
+                                        </Viewbox>
+                                    </Border>
+                                    <Border x:Name="ClearEndTimeBtn" DockPanel.Dock="Right" Width="18" Height="18" CornerRadius="9"
+                                            Background="#F1F5F9" Margin="0,0,2,0" VerticalAlignment="Center" Cursor="Hand"
+                                            Visibility="Collapsed" ToolTip="종료 시각 비우기" MouseLeftButtonUp="ClearEndTime_Click">
+                                        <Viewbox Width="9" Height="9">
+                                            <Path Data="M18 6L6 18M6 6l12 12" Stroke="#64748B" StrokeThickness="2.5" StrokeStartLineCap="Round" Width="24" Height="24"/>
+                                        </Viewbox>
+                                    </Border>
+                                    <TextBox x:Name="EndTime" Style="{StaticResource BareTextBox}" Padding="2,4"
+                                             TextAlignment="Center" FontSize="13"
+                                             ToolTip="종료 시각 직접 입력 (예: 11:00, 1530, 오후 3시 · ↑↓/휠 조절 · Alt+↓ 선택기)"
+                                             TextChanged="Time_Changed"
+                                             LostKeyboardFocus="Time_LostFocus"
+                                             PreviewKeyDown="Time_PreviewKeyDown"
+                                             PreviewMouseWheel="Time_PreviewMouseWheel"/>
+                                </DockPanel>
+                            </Border>
                         </Grid>
+
+                        <!-- Quick Duration Chips (hidden when All-Day is checked) -->
+                        <DockPanel x:Name="QuickDurationRow" Margin="32,8,0,-3">
+                            <TextBlock DockPanel.Dock="Left" Text="길이" FontSize="11" Foreground="#94A3B8"
+                                       VerticalAlignment="Center" Margin="0,0,8,5"/>
+                            <WrapPanel x:Name="DurationChips" VerticalAlignment="Center"/>
+                        </DockPanel>
                     </StackPanel>
                 </Border>
 
@@ -738,11 +791,23 @@
                         <StackPanel Orientation="Horizontal">
                             <ComboBox x:Name="ReminderBox" Width="170"/>
                             <StackPanel x:Name="ReminderClockRow" Orientation="Horizontal" Margin="10,0,0,0" VerticalAlignment="Center">
-                                <Viewbox Width="14" Height="14" Margin="0,0,6,0" ToolTip="알림 시각">
-                                    <Path Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l4 2"
-                                          Stroke="#D97706" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="24" Height="24"/>
-                                </Viewbox>
-                                <TextBox x:Name="ReminderClock" Width="78" Height="34" TextAlignment="Center" Text="09:00" ToolTip="알림 시각 (HH:mm)"/>
+                                <Border x:Name="ReminderClockWrap" Style="{StaticResource FlatDateBox}" Width="104" Padding="6,0,4,0">
+                                    <DockPanel>
+                                        <Border x:Name="ReminderClockPickBtn" DockPanel.Dock="Right" Style="{StaticResource TimePickBtn}"
+                                                ToolTip="알림 시각 선택기 열기 (Alt+↓)" MouseLeftButtonUp="ReminderClockPick_Click">
+                                            <Viewbox Width="13.5" Height="13.5">
+                                                <Path Data="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6v6l3.5 2"
+                                                      Stroke="#D97706" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" Width="24" Height="24"/>
+                                            </Viewbox>
+                                        </Border>
+                                        <TextBox x:Name="ReminderClock" Style="{StaticResource BareTextBox}" Padding="2,4"
+                                                 TextAlignment="Center" FontSize="13" Text="09:00"
+                                                 ToolTip="알림 시각 직접 입력 (예: 09:00, 930 · ↑↓/휠 조절 · Alt+↓ 선택기)"
+                                                 LostKeyboardFocus="Time_LostFocus"
+                                                 PreviewKeyDown="Time_PreviewKeyDown"
+                                                 PreviewMouseWheel="Time_PreviewMouseWheel"/>
+                                    </DockPanel>
+                                </Border>
                             </StackPanel>
                         </StackPanel>
                     </StackPanel>
