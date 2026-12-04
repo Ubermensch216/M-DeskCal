@@ -3,15 +3,19 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using DeskCal.Core;
 using DeskCal.Data;
 using Brushes = System.Windows.Media.Brushes;
 using Button = System.Windows.Controls.Button;
 using ComboBox = System.Windows.Controls.ComboBox;
 using Orientation = System.Windows.Controls.Orientation;
+using Path = System.Windows.Shapes.Path;
 using TextBox = System.Windows.Controls.TextBox;
 
 namespace DeskCal.App;
+
+internal sealed record NotesSyncHost(Func<Task<(bool Ok, string? Message)>> SyncNow, Action OpenSettings, Func<bool> IsRunning);
 
 /// <summary>
 /// The notes module: free-form notes with a title, text and colour, a filter box, change history with restore, and delete
@@ -24,6 +28,7 @@ internal sealed class NotesWindow : Window
 
     private readonly NoteRepository _notes;
     private readonly HistoryRepository _history;
+    private readonly NotesSyncHost? _sync;
     private readonly TextBox _filter = new() { Padding = new Thickness(9, 6, 9, 6) };
     private readonly ListBox _list = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
     private readonly TextBox _title = new() { Padding = new Thickness(10, 6, 10, 6), FontWeight = FontWeights.SemiBold, FontSize = 15 };
@@ -39,11 +44,16 @@ internal sealed class NotesWindow : Window
     };
     private readonly ComboBox _color = new() { MinWidth = 96 };
     private readonly TextBlock _status = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+    private readonly TextBlock _syncNote = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed };
+    private readonly Border _syncBtn;
+    private readonly Path _syncIcon;
+    private readonly RotateTransform _syncRotate = new(0);
+    private bool _syncRunning;
     private string? _currentId;
     private string _loadedTitle = "", _loadedText = "";
     private bool _loading;
 
-    public static void ShowOrActivate(NoteRepository notes, HistoryRepository history)
+    public static void ShowOrActivate(NoteRepository notes, HistoryRepository history, NotesSyncHost? sync = null)
     {
         if (_open is { } w)
         {
@@ -52,7 +62,7 @@ internal sealed class NotesWindow : Window
             w.Activate();
             return;
         }
-        _open = new NotesWindow(notes, history);
+        _open = new NotesWindow(notes, history, sync);
         _open.Closed += (_, _) => _open = null;
         _open.Show();
         _open.Activate();
@@ -66,19 +76,43 @@ internal sealed class NotesWindow : Window
         else w.Dispatcher.BeginInvoke(w.RefreshFromExternal);
     }
 
+    /// <summary>Mirror Git sync progress onto the memo window's sync icon while open.</summary>
+    public static void SetSyncRunningIfOpen(bool running)
+    {
+        if (_open is not { } w) return;
+        if (w.Dispatcher.CheckAccess()) w.SetSyncRunning(running);
+        else w.Dispatcher.BeginInvoke(() => w.SetSyncRunning(running));
+    }
+
     /// <summary>Dev aid: build the window without showing it and render it.</summary>
     internal static void Snapshot(NoteRepository notes, HistoryRepository history, string path)
     {
-        var w = new NotesWindow(notes, history);
+        var w = new NotesWindow(notes, history, null);
         DevHarness.RenderToPng((FrameworkElement)w.Content, path, 780, 540, ModernUi.BgBrush.Color);
     }
 
-    private NotesWindow(NoteRepository notes, HistoryRepository history)
+    private NotesWindow(NoteRepository notes, HistoryRepository history, NotesSyncHost? sync)
     {
-        _notes = notes; _history = history;
+        _notes = notes; _history = history; _sync = sync;
         ModernUi.ConfigureWindow(this, "M-DeskCal 메모", 780, 540, topmost: false);
         ModernUi.ApplyFlatComboBoxStyle(Resources);
         MinWidth = 580; MinHeight = 380;
+
+        _syncIcon = new Path
+        {
+            Width = 16,
+            Height = 16,
+            Stretch = Stretch.Uniform,
+            Stroke = ModernUi.InkBrush,
+            StrokeThickness = 1.9,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+            RenderTransformOrigin = new System.Windows.Point(0.5, 0.5),
+            RenderTransform = _syncRotate,
+            Data = Geometry.Parse(ModernUi.Icons.Sync),
+        };
+        _syncBtn = BuildSyncButton();
 
         _color.Items.Add("색 없음");
         foreach (var (name, hex) in MainWindow.Palette.Where(p => p.Hex is not null)) _color.Items.Add(new ComboBoxItem { Content = name, Tag = hex });
@@ -117,12 +151,16 @@ internal sealed class NotesWindow : Window
         DockPanel.SetDock(left, Dock.Left);
         body.Children.Add(left); body.Children.Add(right);
 
-        var header = ModernUi.Header(ModernUi.Icons.StickyNote, "메모", "날짜와 상관없이 적어두는 노트 · Git 동기화로 모바일(M-MobileCal)과 연동");
+        var headerRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        headerRight.Children.Add(_syncNote);
+        headerRight.Children.Add(_syncBtn);
+        var header = ModernUi.Header(ModernUi.Icons.StickyNote, "메모", "날짜와 상관없이 적어두는 노트 · Git 동기화로 모바일(M-MobileCal)과 연동", right: headerRight);
         var root = new DockPanel();
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
         root.Children.Add(body);
         Content = root;
+        if (_sync?.IsRunning() == true) SetSyncRunning(true);
 
         _filter.TextChanged += (_, _) => Reload(_currentId);
         _list.SelectionChanged += (_, _) =>
@@ -142,6 +180,83 @@ internal sealed class NotesWindow : Window
 
         Reload(null);
         if (_list.Items.Count > 0) _list.SelectedIndex = 0; else Load(null);
+    }
+
+    private Border BuildSyncButton()
+    {
+        var btn = new Border
+        {
+            Width = 34,
+            Height = 34,
+            CornerRadius = new CornerRadius(8),
+            Background = ModernUi.CardAltBrush,
+            BorderBrush = ModernUi.LineBrush,
+            BorderThickness = new Thickness(1),
+            Cursor = System.Windows.Input.Cursors.Hand,
+            ToolTip = "저장소와 동기화 (우클릭: 동기화 설정)",
+            Child = _syncIcon,
+        };
+        btn.MouseEnter += (_, _) =>
+        {
+            btn.Background = ModernUi.AccentSoftBrush;
+            btn.BorderBrush = ModernUi.AccentBorderBrush;
+        };
+        btn.MouseLeave += (_, _) =>
+        {
+            btn.Background = ModernUi.CardAltBrush;
+            btn.BorderBrush = ModernUi.LineBrush;
+        };
+        btn.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            _ = RunSyncAsync();
+        };
+        var menu = ModernUi.CreateModernContextMenu();
+        menu.Items.Add(ModernUi.MenuEntry("지금 동기화", ModernUi.Icons.Sync, () => _ = RunSyncAsync()));
+        menu.Items.Add(ModernUi.MenuDivider());
+        menu.Items.Add(ModernUi.MenuEntry("Git 저장소 동기화 설정…", ModernUi.Icons.Cloud, () => _sync?.OpenSettings()));
+        btn.ContextMenu = menu;
+        return btn;
+    }
+
+    private async Task RunSyncAsync()
+    {
+        if (_sync is null || _syncRunning) return;
+        SaveCurrent(reload: false);
+        var (ok, message) = await _sync.SyncNow();
+        if (string.IsNullOrWhiteSpace(message)) return;
+        _syncNote.Text = message;
+        _syncNote.Foreground = ok ? ModernUi.MutedBrush : ModernUi.DangerBrush;
+        _syncNote.Visibility = Visibility.Visible;
+        _syncBtn.ToolTip = $"{DateTime.Now:HH:mm} {message}\n클릭: 다시 동기화 (우클릭: 동기화 설정)";
+    }
+
+    private void SetSyncRunning(bool running)
+    {
+        if (_syncRunning == running) return;
+        _syncRunning = running;
+        if (running)
+        {
+            _syncBtn.ToolTip = "저장소와 동기화하는 중…";
+            _syncIcon.Stroke = ModernUi.AccentBrush;
+            _syncNote.Text = "동기화하는 중…";
+            _syncNote.Foreground = ModernUi.AccentBrush;
+            _syncNote.Visibility = Visibility.Visible;
+            var anim = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(950))
+            {
+                RepeatBehavior = RepeatBehavior.Forever,
+            };
+            _syncRotate.BeginAnimation(RotateTransform.AngleProperty, anim);
+        }
+        else
+        {
+            _syncRotate.BeginAnimation(RotateTransform.AngleProperty, null);
+            _syncRotate.Angle = 0;
+            _syncIcon.Stroke = ModernUi.InkBrush;
+            if (_syncNote.Text == "동기화하는 중…") _syncNote.Visibility = Visibility.Collapsed;
+            if (_syncBtn.ToolTip as string == "저장소와 동기화하는 중…")
+                _syncBtn.ToolTip = "저장소와 동기화 (우클릭: 동기화 설정)";
+        }
     }
 
     private static Grid WithPlaceholder(TextBox box, string hint, Thickness? margin = null, VerticalAlignment vAlign = VerticalAlignment.Center)

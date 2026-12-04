@@ -407,7 +407,14 @@ public partial class App : System.Windows.Application
         UpdateCards();
     }
 
-    private void OpenNotes() { if (EnsureUnlocked()) NotesWindow.ShowOrActivate(_noteRepo!, _historyRepo!); }
+    private void OpenNotes()
+    {
+        if (!EnsureUnlocked()) return;
+        NotesWindow.ShowOrActivate(_noteRepo!, _historyRepo!, new NotesSyncHost(
+            GitSyncFromNotes,
+            () => OpenSettings(SettingsWindow.SyncTabIndex),
+            () => _gitSync?.Running ?? false));
+    }
 
     private void OpenTimetable() { if (EnsureUnlocked()) TimetableWindow.ShowOrActivate(_timetableRepo!, _settingsStore!, UpdateCards); }
 
@@ -772,8 +779,12 @@ public partial class App : System.Windows.Application
     private bool _syncUserVisible;
     private bool _headerSyncActive;
 
-    private void UpdateHeaderSyncRunning() =>
-        _board?.SetSyncRunning(_headerSyncActive || (_sync?.Running ?? false) || (_gitSync?.Running ?? false));
+    private void UpdateHeaderSyncRunning()
+    {
+        bool gitRunning = _gitSync?.Running ?? false;
+        _board?.SetSyncRunning(_headerSyncActive || (_sync?.Running ?? false) || gitRunning);
+        NotesWindow.SetSyncRunningIfOpen(gitRunning);
+    }
 
     private void OpenPreferredSyncSettings()
     {
@@ -1070,6 +1081,16 @@ public partial class App : System.Windows.Application
         _gitUserVisible = true;
         var (report, error) = await _gitSync.RunAsync();
         _tray?.ShowBalloonTip(4000, "Git 동기화", error ?? report!.Summary(), error is null ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
+    }
+
+    private async Task<(bool Ok, string? Message)> GitSyncFromNotes()
+    {
+        if (!EnsureUnlocked()) return (false, null);
+        if (!_gitSync!.Configured) { OpenSettings(SettingsWindow.SyncTabIndex); return (false, null); }
+        if (_gitSync.Running) return (true, null);
+        _gitUserVisible = false;
+        var (report, error) = await _gitSync.RunAsync();
+        return error is null ? (true, "동기화 완료 · " + report!.Summary()) : (false, "동기화 실패 · " + error);
     }
 
     private async Task<string> GitSyncFromSettings()
