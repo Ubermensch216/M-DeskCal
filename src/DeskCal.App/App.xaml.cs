@@ -424,6 +424,7 @@ public partial class App : System.Windows.Application
         _board?.Refresh();
         UpdateCards();
         _reminderService?.Reschedule();
+        NotesWindow.RefreshIfOpen();
     }
 
     private void CountdownsChanged() { UpdateCards(); _board?.Refresh(); }
@@ -1289,6 +1290,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add(Entry("미완료 정리", ModernUi.Icons.Rollover, OpenRollover));
         menu.Items.Add(Entry("오늘 브리핑", ModernUi.Icons.Briefing, () => OpenBriefing(tab: BriefingTab.Today)));
         menu.Items.Add(Entry("기간 리포트", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
+        menu.Items.Add(Entry("메모", ModernUi.Icons.StickyNote, OpenNotes));
 
         // Group 2: 화면 표시
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupDisplay, "화면 표시"));

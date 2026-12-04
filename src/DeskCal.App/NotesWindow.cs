@@ -24,68 +24,104 @@ internal sealed class NotesWindow : Window
 
     private readonly NoteRepository _notes;
     private readonly HistoryRepository _history;
-    private readonly TextBox _filter = new() { Padding = new Thickness(5, 3, 5, 3), Margin = new Thickness(0, 0, 0, 6) };
+    private readonly TextBox _filter = new() { Padding = new Thickness(9, 6, 9, 6) };
     private readonly ListBox _list = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
-    private readonly TextBox _title = new() { Padding = new Thickness(5, 4, 5, 4), FontWeight = FontWeights.SemiBold, FontSize = 15 };
-    private readonly TextBox _text = new() { AcceptsReturn = true, AcceptsTab = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(5), Margin = new Thickness(0, 6, 0, 0) };
-    private readonly ComboBox _color = new() { MinWidth = 90 };
-    private readonly TextBlock _status = new() { Foreground = Brushes.Gray, FontSize = 11, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBox _title = new() { Padding = new Thickness(10, 6, 10, 6), FontWeight = FontWeights.SemiBold, FontSize = 15 };
+    private readonly TextBox _text = new()
+    {
+        AcceptsReturn = true,
+        AcceptsTab = true,
+        TextWrapping = TextWrapping.Wrap,
+        VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        VerticalContentAlignment = VerticalAlignment.Top,
+        Padding = new Thickness(10, 8, 10, 8),
+        Template = MultilineTextBoxTemplate(),
+    };
+    private readonly ComboBox _color = new() { MinWidth = 96 };
+    private readonly TextBlock _status = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
     private string? _currentId;
     private string _loadedTitle = "", _loadedText = "";
     private bool _loading;
 
     public static void ShowOrActivate(NoteRepository notes, HistoryRepository history)
     {
-        if (_open is { } w) { w.Show(); w.Activate(); return; }
+        if (_open is { } w)
+        {
+            if (w.WindowState == WindowState.Minimized) w.WindowState = WindowState.Normal;
+            w.Show();
+            w.Activate();
+            return;
+        }
         _open = new NotesWindow(notes, history);
         _open.Closed += (_, _) => _open = null;
         _open.Show();
         _open.Activate();
     }
 
+    /// <summary>Refresh the open notes window after sync or import, preserving any unsaved edits.</summary>
+    public static void RefreshIfOpen()
+    {
+        if (_open is not { } w) return;
+        if (w.Dispatcher.CheckAccess()) w.RefreshFromExternal();
+        else w.Dispatcher.BeginInvoke(w.RefreshFromExternal);
+    }
+
     /// <summary>Dev aid: build the window without showing it and render it.</summary>
     internal static void Snapshot(NoteRepository notes, HistoryRepository history, string path)
     {
         var w = new NotesWindow(notes, history);
-        DevHarness.RenderToPng((FrameworkElement)w.Content, path, 740, 480, System.Windows.Media.Colors.White);
+        DevHarness.RenderToPng((FrameworkElement)w.Content, path, 780, 540, ModernUi.BgBrush.Color);
     }
 
     private NotesWindow(NoteRepository notes, HistoryRepository history)
     {
         _notes = notes; _history = history;
-        Title = "M-DeskCal 메모"; Width = 760; Height = 520; MinWidth = 560; MinHeight = 360;
-        WindowStartupLocation = WindowStartupLocation.CenterScreen; ShowInTaskbar = true;
-        FontFamily = new FontFamily("Segoe UI, Malgun Gothic"); FontSize = 13;
+        ModernUi.ConfigureWindow(this, "M-DeskCal 메모", 780, 540, topmost: false);
+        ModernUi.ApplyFlatComboBoxStyle(Resources);
+        MinWidth = 580; MinHeight = 380;
 
         _color.Items.Add("색 없음");
         foreach (var (name, hex) in MainWindow.Palette.Where(p => p.Hex is not null)) _color.Items.Add(new ComboBoxItem { Content = name, Tag = hex });
         _color.SelectedIndex = 0;
 
-        var left = new DockPanel { Margin = new Thickness(0, 0, 10, 0), Width = 230 };
-        var leftButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
-        leftButtons.Children.Add(Dlg.Btn("새 메모", (_, _) => NewNote()));
-        leftButtons.Children.Add(Dlg.Btn("삭제", (_, _) => DeleteCurrent()));
-        DockPanel.SetDock(_filter, Dock.Top); DockPanel.SetDock(leftButtons, Dock.Bottom);
-        left.Children.Add(_filter); left.Children.Add(leftButtons); left.Children.Add(_list);
+        var filterWrap = WithPlaceholder(_filter, "메모 검색…");
+        filterWrap.Margin = new Thickness(0, 0, 0, 8);
+
+        var left = new DockPanel { Margin = new Thickness(0, 0, 12, 0), Width = 240 };
+        var leftButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        leftButtons.Children.Add(ModernUi.PrimaryBtn("새 메모", (_, _) => NewNote()));
+        leftButtons.Children.Add(ModernUi.SecondaryBtn("삭제", (_, _) => DeleteCurrent()));
+        DockPanel.SetDock(filterWrap, Dock.Top); DockPanel.SetDock(leftButtons, Dock.Bottom);
+        left.Children.Add(filterWrap); left.Children.Add(leftButtons); left.Children.Add(_list);
 
         var top = new DockPanel();
         DockPanel.SetDock(_color, Dock.Right);
-        _color.Margin = new Thickness(6, 0, 0, 0);
-        top.Children.Add(_color); top.Children.Add(_title);
+        _color.Margin = new Thickness(8, 0, 0, 0);
+        var titleWrap = WithPlaceholder(_title, "제목");
+        top.Children.Add(_color); top.Children.Add(titleWrap);
+
+        var textWrap = WithPlaceholder(_text, "내용을 입력하세요…", new Thickness(11, 9, 11, 0), VerticalAlignment.Top);
+        textWrap.Margin = new Thickness(0, 8, 0, 0);
 
         var bottom = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-        bottom.Children.Add(Dlg.Btn("저장 (Ctrl+S)", (_, _) => SaveCurrent(announce: true)));
-        bottom.Children.Add(Dlg.Btn("이력 보기…", (_, _) => ShowHistory()));
-        bottom.Children.Add(Dlg.Btn("삭제한 메모 되살리기", (_, _) => RestoreDeleted()));
+        bottom.Children.Add(ModernUi.SecondaryBtn("저장 (Ctrl+S)", (_, _) => SaveCurrent(announce: true)));
+        bottom.Children.Add(ModernUi.SecondaryBtn("이력 보기…", (_, _) => ShowHistory()));
+        bottom.Children.Add(ModernUi.SecondaryBtn("삭제한 메모 되살리기", (_, _) => RestoreDeleted()));
         bottom.Children.Add(_status);
 
         var right = new DockPanel();
         DockPanel.SetDock(top, Dock.Top); DockPanel.SetDock(bottom, Dock.Bottom);
-        right.Children.Add(top); right.Children.Add(bottom); right.Children.Add(_text);
+        right.Children.Add(top); right.Children.Add(bottom); right.Children.Add(textWrap);
 
-        var root = new DockPanel { Margin = new Thickness(12) };
+        var body = new DockPanel { Margin = new Thickness(16, 14, 16, 14) };
         DockPanel.SetDock(left, Dock.Left);
-        root.Children.Add(left); root.Children.Add(right);
+        body.Children.Add(left); body.Children.Add(right);
+
+        var header = ModernUi.Header(ModernUi.Icons.StickyNote, "메모", "날짜와 상관없이 적어두는 노트 · Git 동기화로 모바일(M-MobileCal)과 연동");
+        var root = new DockPanel();
+        DockPanel.SetDock(header, Dock.Top);
+        root.Children.Add(header);
+        root.Children.Add(body);
         Content = root;
 
         _filter.TextChanged += (_, _) => Reload(_currentId);
@@ -108,6 +144,65 @@ internal sealed class NotesWindow : Window
         if (_list.Items.Count > 0) _list.SelectedIndex = 0; else Load(null);
     }
 
+    private static Grid WithPlaceholder(TextBox box, string hint, Thickness? margin = null, VerticalAlignment vAlign = VerticalAlignment.Center)
+    {
+        var placeholder = new TextBlock
+        {
+            Text = hint,
+            Foreground = ModernUi.MutedBrush,
+            Opacity = 0.68,
+            Margin = margin ?? new Thickness(10, 0, 10, 0),
+            VerticalAlignment = vAlign,
+            IsHitTestVisible = false,
+            FontSize = box.FontSize,
+        };
+        void Sync() => placeholder.Visibility = box.IsEnabled && string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
+        box.TextChanged += (_, _) => Sync();
+        box.IsEnabledChanged += (_, _) => Sync();
+        Sync();
+        var grid = new Grid();
+        grid.Children.Add(box);
+        grid.Children.Add(placeholder);
+        return grid;
+    }
+
+    private static ControlTemplate MultilineTextBoxTemplate()
+    {
+        var bd = new FrameworkElementFactory(typeof(Border), "bd");
+        bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BackgroundProperty));
+        bd.SetValue(Border.BorderBrushProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BorderBrushProperty));
+        bd.SetValue(Border.BorderThicknessProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BorderThicknessProperty));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        bd.SetValue(Border.SnapsToDevicePixelsProperty, true);
+
+        var sv = new FrameworkElementFactory(typeof(ScrollViewer), "PART_ContentHost");
+        sv.SetValue(FrameworkElement.MarginProperty, new Thickness(0));
+        sv.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Stretch);
+        bd.AppendChild(sv);
+
+        var tpl = new ControlTemplate(typeof(TextBox)) { VisualTree = bd };
+        var focus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+        focus.Setters.Add(new Setter(Border.BorderBrushProperty, ModernUi.AccentBrush, "bd"));
+        focus.Setters.Add(new Setter(Border.BorderThicknessProperty, new Thickness(1.5), "bd"));
+        tpl.Triggers.Add(focus);
+        return tpl;
+    }
+
+    private void RefreshFromExternal()
+    {
+        bool hasUnsaved = _currentId is not null && (_title.Text != _loadedTitle || _text.Text != _loadedText);
+        Reload(_currentId);
+        if (hasUnsaved) return;
+        if (_currentId is not null && _notes.Get(_currentId) is { Deleted: false } current)
+            Load(current);
+        else
+        {
+            _currentId = null;
+            if (_list.Items.Count > 0) _list.SelectedIndex = 0;
+            else Load(null);
+        }
+    }
+
     private void Reload(string? select)
     {
         _loading = true;
@@ -119,9 +214,9 @@ internal sealed class NotesWindow : Window
             var bar = new Border { Width = 4, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(2), Background = UiColors.TryBrush(n.Color) ?? Brushes.Transparent };
             DockPanel.SetDock(bar, Dock.Left);
             var info = new StackPanel();
-            info.Children.Add(new TextBlock { Text = n.Title.Length > 0 ? n.Title : "(제목 없음)", FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = FirstLine(n.Content), Foreground = Brushes.Gray, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = DateTimeOffset.FromUnixTimeMilliseconds(n.UpdatedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), Foreground = Brushes.Gray, FontSize = 10.5 });
+            info.Children.Add(new TextBlock { Text = n.Title.Length > 0 ? n.Title : "(제목 없음)", FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = FirstLine(n.Content), Foreground = ModernUi.MutedBrush, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
+            info.Children.Add(new TextBlock { Text = DateTimeOffset.FromUnixTimeMilliseconds(n.UpdatedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), Foreground = ModernUi.MutedBrush, FontSize = 10.5 });
             row.Children.Add(bar); row.Children.Add(info);
             var item = new ListBoxItem { Content = row, Tag = n };
             _list.Items.Add(item);
@@ -160,6 +255,7 @@ internal sealed class NotesWindow : Window
         _filter.Text = "";
         var n = _notes.Add("", "");
         Reload(n.Id);
+        Load(n);
         _title.Focus();
     }
 
@@ -185,6 +281,7 @@ internal sealed class NotesWindow : Window
         SaveCurrent();
         _filter.Text = "";
         Reload(id);
+        Load(_notes.Get(id));
     }
 
     private void ShowHistory()
