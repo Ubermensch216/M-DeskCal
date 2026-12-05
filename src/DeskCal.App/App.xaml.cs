@@ -137,7 +137,15 @@ public partial class App : System.Windows.Application
         Directory.CreateDirectory(DataDir);
 
         // --db=<path> (dev aid) uses another database file, e.g. a scratch one for snapshots.
-        var db = new DeskCalDb(dbArg is null ? Path.Combine(DataDir, "deskcal.db") : dbArg["--db=".Length..]);
+        string dbPath = dbArg is null ? Path.Combine(DataDir, "deskcal.db") : dbArg["--db=".Length..];
+        // Started from inside a packaged app, Windows may hand us that package's old private copy: refuse before anything is read or synced.
+        if (dbArg is null && DataFolderRedirect.Find(dbPath) is { } copy)
+        {
+            System.Windows.MessageBox.Show(DataFolderRedirect.Message(dbPath, copy), "M-DeskCal", MessageBoxButton.OK, MessageBoxImage.Warning);
+            Shutdown(3);
+            return;
+        }
+        var db = new DeskCalDb(dbPath);
         db.Migrate();
         var settings = new SettingsStore(db);
         _boardStore = new BoardSettingsStore(settings);
@@ -670,8 +678,17 @@ public partial class App : System.Windows.Application
 
         // Git sync: a little after start-up (so changes made on another computer arrive), then at the chosen interval
         _gitSync!.StateChanged += UpdateHeaderSyncRunning;
+        _gitSync.Confirm = question => System.Windows.MessageBox.Show(question + "\n\n그래도 계속할까요?", "Git 동기화 확인",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
         _gitSync.Finished += (report, error) =>
         {
+            // an automatic round that stopped to ask: say so once, the sync button then shows the question
+            if (!_gitSync.LastErrorNeedsConfirmation) _gitConfirmationNotified = false;
+            else if (!_gitConfirmationNotified && !_gitUserVisible)
+            {
+                _gitConfirmationNotified = true;
+                _tray?.ShowBalloonTip(10000, "Git 동기화 확인 필요", "자동 동기화를 멈췄습니다. 동기화 버튼을 눌러 내용을 확인하세요.", Forms.ToolTipIcon.Warning);
+            }
             _gitPendingNetworkRetry = error is not null && _gitSync.LastErrorWasNetwork;
             if (report?.HolidaysChanged == true) ApplyHolidaysFile();
             if (report?.ChangedLocal == true) AfterImport();
@@ -1073,6 +1090,7 @@ public partial class App : System.Windows.Application
     }
 
     private bool _gitUserVisible;
+    private bool _gitConfirmationNotified;
 
     private async void GitSyncNow()
     {

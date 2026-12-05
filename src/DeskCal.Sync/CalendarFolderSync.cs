@@ -18,6 +18,8 @@ public sealed class GitException(string message, string? detail = null, bool isT
     public bool IsTransientNetwork { get; } = isTransientNetwork;
     /// <summary>The credentials were refused or lack the right (an expired or revoked token): stop syncing until the user fixes it.</summary>
     public bool IsAuthError { get; } = isAuthError;
+    /// <summary>Nothing was changed on either side: the round looks like it could lose data, so ask the user and run again with <see cref="FolderSyncOptions.Confirmed"/>.</summary>
+    public bool NeedsConfirmation { get; init; }
 }
 
 public sealed record GitSyncReport(
@@ -87,7 +89,16 @@ public interface ICalendarFolderRemote
 /// <param name="BaseFile">Where this device keeps what both sides agreed on at the last sync.</param>
 /// <param name="BackupDir">Receives a database copy before a sync changes anything here.</param>
 /// <param name="DeviceName">Shown in commit messages.</param>
-public sealed record FolderSyncOptions(string RemoteId, string Folder, string BaseFile, string BackupDir, string DeviceName);
+public sealed record FolderSyncOptions(string RemoteId, string Folder, string BaseFile, string BackupDir, string DeviceName)
+{
+    /// <summary>
+    /// Stop before changing anything (<see cref="GitException.NeedsConfirmation"/>) when this calendar is not the one the agreed state
+    /// was recorded with, or when a round would delete a large part of the calendar. For hosts that can ask the user.
+    /// </summary>
+    public bool AskBeforeRisk { get; init; }
+    /// <summary>The user saw the question and wants this round to go ahead.</summary>
+    public bool Confirmed { get; init; }
+}
 
 /// <summary>Where each record lives in the calendar folder, and the folder's own files. Shared by every transport.</summary>
 public static class CalendarFolderLayout
@@ -162,6 +173,13 @@ public static class CalendarFolderLayout
 public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
 {
     private const int Attempts = 3;
+    /// <summary>
+    /// Setting that ties this database to the base file: both get the same new value whenever the agreed state changes. A database
+    /// that was swapped for an older copy, restored from a backup or created anew no longer carries it.
+    /// </summary>
+    public const string BaseIdKey = "foldersync.base_id";
+    /// <summary>A round deleting at least this many records, and at least a quarter of the calendar, is not taken on trust.</summary>
+    private const int MassDeletion = 10;
 
     public async Task<GitSyncReport> RunAsync(ICalendarFolderRemote remote, FolderSyncOptions o, CancellationToken ct)
     {
@@ -229,11 +247,32 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
         var watch = new ChangeWatch(db, snapshot.HolidaysPath);
         string fpBeforeCollect = watch.Fingerprint();
         var local = snapshot.Collect();
-        var baseState = BaseStore.Load(o.BaseFile, o.RemoteId, folder.Branch, o.Folder);
+        var stored = BaseStore.Load(o.BaseFile, o.RemoteId, folder.Branch, o.Folder);
+        var settings = new SettingsStore(db);
+        string? calendarId = settings.GetString(BaseIdKey);
+        // an agreed state recorded with another database says nothing about this one: what is missing here was not deleted here
+        bool otherCalendar = stored.Id is not null && stored.Id != calendarId;
+        var baseState = otherCalendar ? new Dictionary<string, string>(StringComparer.Ordinal) : stored.Hashes;
+        bool ask = o.AskBeforeRisk && !o.Confirmed;
+        if (otherCalendar)
+        {
+            if (ask) throw Question("이 컴퓨터의 달력이 마지막 동기화 때의 것과 다릅니다. 옛 사본이나 백업으로 바뀌었을 수 있습니다.\n" +
+                                    "계속하면 지난 동기화 기록을 쓰지 않고 저장소와 합칩니다. 옛 항목이 다시 나타날 수 있습니다.");
+            warnings.Add("달력이 마지막 동기화 때의 것과 달라, 지난 기록 없이 저장소와 합쳤습니다.");
+        }
         var localDocs = local.Docs.Where(kv => !unreadable.Contains(kv.Key)).ToDictionary();
         var baseHashes = baseState.Where(kv => !unreadable.Contains(kv.Key)).ToDictionary();
 
         var plan = GitMerge.Plan(localDocs, local.DeletedAt, remote, baseHashes);
+
+        if (ask)
+        {
+            int size = Math.Max(stored.Hashes.Count, remote.Count);
+            bool TooMany(int deletes) => deletes >= MassDeletion && deletes * 4 >= size;
+            if (TooMany(plan.DeleteRemote.Count) || TooMany(plan.DeleteLocal.Count))
+                throw Question($"이번 동기화는 많은 항목을 지웁니다 (전체 약 {size}개 중 저장소에서 {plan.DeleteRemote.Count}개, 이 컴퓨터에서 {plan.DeleteLocal.Count}개).\n" +
+                               "직접 지운 것이 아니라면 취소하세요.");
+        }
 
         // into the database
         SnapshotApplyResult applied = new(new HashSet<string>(), new HashSet<string>(), false);
@@ -274,8 +313,17 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
         var report = new GitSyncReport(received, removedHere, plan.WriteRemote.Count, plan.DeleteRemote.Count, plan.Conflicts, applied.Skipped.Count,
             applied.HolidaysChanged, false, warnings) { SyncedFingerprint = syncedFingerprint };
         string branch = folder.Branch;
-        return new Round(report, new FolderChanges(writes, deletes), () => BaseStore.Save(o.BaseFile, o.RemoteId, branch, o.Folder, agreed));
+        bool unchanged = !otherCalendar && stored.Id is not null && stored.Hashes.Count == agreed.Count
+            && agreed.All(kv => stored.Hashes.TryGetValue(kv.Key, out var h) && h == kv.Value);
+        return new Round(report, new FolderChanges(writes, deletes), () =>
+        {
+            string id = unchanged ? stored.Id! : Guid.NewGuid().ToString("N");
+            if (!unchanged) settings.SetString(BaseIdKey, id);      // the database first: stopping in between only costs a careful next sync
+            BaseStore.Save(o.BaseFile, o.RemoteId, branch, o.Folder, id, agreed);
+        });
     }
+
+    private static GitException Question(string message) => new(message) { NeedsConfirmation = true };
 
     private static void CheckFormat(FolderFile? file)
     {
@@ -299,34 +347,42 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
     }
 }
 
-/// <summary>What both sides held after the last successful sync, per record (hash), for one repository/branch/folder.</summary>
+/// <summary>
+/// What both sides held after the last successful sync, per record (hash), for one repository/branch/folder, and which database
+/// that was (<see cref="CalendarFolderSync.BaseIdKey"/>; null in files written before 2026-12-05, which are taken as they are).
+/// </summary>
 internal static class BaseStore
 {
-    public static Dictionary<string, string> Load(string path, string url, string branch, string folder)
+    internal sealed record State(Dictionary<string, string> Hashes, string? Id);
+
+    private static State Empty() => new(new(StringComparer.Ordinal), null);
+
+    public static State Load(string path, string url, string branch, string folder)
     {
         try
         {
-            if (!File.Exists(path)) return new(StringComparer.Ordinal);
+            if (!File.Exists(path)) return Empty();
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             var e = doc.RootElement;
-            if (S(e, "remote") != url || S(e, "branch") != branch || S(e, "folder") != folder) return new(StringComparer.Ordinal);   // another place: a first sync
+            if (S(e, "remote") != url || S(e, "branch") != branch || S(e, "folder") != folder) return Empty();   // another place: a first sync
             var map = new Dictionary<string, string>(StringComparer.Ordinal);
             if (e.TryGetProperty("hashes", out var h) && h.ValueKind == JsonValueKind.Object)
                 foreach (var p in h.EnumerateObject()) if (p.Value.ValueKind == JsonValueKind.String) map[p.Name] = p.Value.GetString()!;
-            return map;
+            return new State(map, S(e, "calendar"));
         }
-        catch (Exception ex) when (ex is JsonException or IOException) { return new(StringComparer.Ordinal); }
+        catch (Exception ex) when (ex is JsonException or IOException) { return Empty(); }
 
         static string? S(JsonElement e, string n) => e.TryGetProperty(n, out var p) && p.ValueKind == JsonValueKind.String ? p.GetString() : null;
     }
 
-    public static void Save(string path, string url, string branch, string folder, IReadOnlyDictionary<string, string> hashes)
+    public static void Save(string path, string url, string branch, string folder, string calendarId, IReadOnlyDictionary<string, string> hashes)
     {
         using var ms = new MemoryStream();
         using (var w = new Utf8JsonWriter(ms))
         {
             w.WriteStartObject();
             w.WriteString("remote", url); w.WriteString("branch", branch); w.WriteString("folder", folder);
+            w.WriteString("calendar", calendarId);
             w.WriteStartObject("hashes");
             foreach (var (k, v) in hashes.OrderBy(kv => kv.Key, StringComparer.Ordinal)) w.WriteString(k, v);
             w.WriteEndObject();

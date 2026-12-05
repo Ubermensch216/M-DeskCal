@@ -9,6 +9,12 @@ Windows 바탕화면 달력(WPF, .NET 10). 사용자 문서와 설명은 한국�
 - 동기화 형식의 기준: `docs/SYNC_FORMAT.md` + 정답 파일 `tests/DeskCal.Tests/fixtures/sync-format-v1/` + `SyncFormatContractTests`. 직렬화(`CalendarSnapshot`)를 바꾸면 계약 테스트가 깨지는 것이 정상이며, 정답 파일을 의도적으로 갱신해야 한다.
 - 공유 라이브러리에 Windows 전용 API를 넣지 않는다(필요하면 `DeskCal.App` 또는 `DeskCal.Sync.Git`에 둔다).
 
+## 앱 실행과 사용자 데이터 (2026-12-05 데이터 삭제 사고)
+
+- **`DeskCal.App`·`deskcal-mcp`를 Claude의 셸·터미널에서 사용자 데이터로 실행하지 않는다.** Claude 데스크톱은 패키지(MSIX) 앱이라 `%APPDATA%`의 일부 파일이 별도 사본으로 바뀔 수 있다. 옛 DB가 현재 동기화 기록과 합쳐져 저장소와 휴대폰에서 57건이 지워졌다. 설치까지만 하고 **실행은 사용자가 시작 메뉴에서** 한다.
+- 화면 확인이 필요하면 `--db=<임시 DB>`를 쓴다(`--snapshot`, `--seed`).
+- 동기화 안전장치(`docs/SYNC_FORMAT.md` 5장, `DataFolderRedirect`, `SyncSafetyTests`)를 우회하거나 약하게 만들지 않는다. 하드 삭제를 새로 만들거나 `base.json`·`foldersync.base_id`를 다루는 코드를 바꾸면 사고 재현 테스트를 함께 확인한다.
+
 ## 빌드·테스트
 
 ```powershell

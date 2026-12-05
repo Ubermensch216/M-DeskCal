@@ -13,6 +13,10 @@ namespace DeskCal.Sync;
 public sealed record GitSyncOptions(string RepoUrl, string Folder, string WorkDir, string BaseFile, string BackupDir)
 {
     public const string DefaultFolder = CalendarFolderLayout.DefaultFolder;
+    /// <inheritdoc cref="FolderSyncOptions.AskBeforeRisk"/>
+    public bool AskBeforeRisk { get; init; }
+    /// <inheritdoc cref="FolderSyncOptions.Confirmed"/>
+    public bool Confirmed { get; init; }
 }
 
 /// <summary>
@@ -66,7 +70,8 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
 
         CleanStaleLocks(o.WorkDir);
         await EnsureCloneAsync(o, ct).ConfigureAwait(false);
-        var options = new FolderSyncOptions(o.RepoUrl, o.Folder, o.BaseFile, o.BackupDir, Environment.MachineName);
+        var options = new FolderSyncOptions(o.RepoUrl, o.Folder, o.BaseFile, o.BackupDir, Environment.MachineName)
+            { AskBeforeRisk = o.AskBeforeRisk, Confirmed = o.Confirmed };
         return await new CalendarFolderSync(db, snapshot).RunAsync(new WorkTree(this, o), options, ct).ConfigureAwait(false);
     }
 

@@ -18,6 +18,7 @@ static int Fail(string message, int code) { Console.Error.WriteLine("deskcal-mcp
 string dbPath = args.FirstOrDefault(a => a.StartsWith("--db=", StringComparison.Ordinal))?["--db=".Length..]
     ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DeskCal", "deskcal.db");
 if (!File.Exists(dbPath)) return Fail($"데이터베이스를 찾을 수 없습니다: {dbPath} (M-DeskCal 을 먼저 한 번 실행하세요)", 2);
+if (DeskCal.DataFolderRedirect.Find(dbPath) is { } copy) return Fail(DeskCal.DataFolderRedirect.Message(dbPath, copy), 5);
 
 var db = new DeskCalDb(dbPath);
 int version;

@@ -6,6 +6,7 @@
     <ProjectReference Include="..\DeskCal.Sync\DeskCal.Sync.csproj" />
     <ProjectReference Include="..\DeskCal.Sync.Git\DeskCal.Sync.Git.csproj" />
     <ProjectReference Include="..\DeskCal.Ai\DeskCal.Ai.csproj" />
+    <Compile Include="..\Shared\DataFolderRedirect.cs" Link="Shared\DataFolderRedirect.cs" />
   </ItemGroup>
 
   <PropertyGroup>

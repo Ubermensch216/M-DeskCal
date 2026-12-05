@@ -16,6 +16,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Include="..\Shared\DataFolderRedirect.cs" Link="Shared\DataFolderRedirect.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
     <InternalsVisibleTo Include="DeskCal.Tests" />
   </ItemGroup>
 

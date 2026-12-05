@@ -35,6 +35,12 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
     /// <summary>True when the most recent sync attempt failed due to a transient network/DNS outage.</summary>
     public bool LastErrorWasNetwork { get; private set; }
 
+    /// <summary>True when the most recent attempt stopped to ask the user first; automatic runs keep stopping until the user answers.</summary>
+    public bool LastErrorNeedsConfirmation { get; private set; }
+
+    /// <summary>Asks the user (on the UI thread) whether a round that could lose data may go ahead.</summary>
+    public Func<string, bool>? Confirm { get; set; }
+
     /// <summary>Live status while <see cref="Running"/> is true (including automatic Git installation progress).</summary>
     public string? ProgressStatus { get; private set; }
 
@@ -71,19 +77,20 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
         Running = true;
         ProgressStatus = DefaultRunningStatus;
         StateChanged?.Invoke();
-        GitSyncReport? report = null; string? error = null; bool networkError = false;
+        GitSyncReport? report = null; string? error = null; bool networkError = false, needsConfirmation = false;
         try
         {
-            var options = new GitSyncOptions(cfg.Url, cfg.Folder, WorkDir, Path.Combine(dataDir, "git-sync", "base.json"), Path.Combine(dataDir, "backup"));
-            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+            var options = new GitSyncOptions(cfg.Url, cfg.Folder, WorkDir, Path.Combine(dataDir, "git-sync", "base.json"), Path.Combine(dataDir, "backup"))
+                { AskBeforeRisk = true };
             IProgress<string> progress = new Progress<string>(msg =>
             {
                 if (!Running) return;
                 ProgressStatus = msg;
                 StateChanged?.Invoke();
             });
-            report = await Task.Run(async () =>
+            Task<GitSyncReport> Round(GitSyncOptions options) => Task.Run(async () =>
             {
+                using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(20));
                 string? gitExe = GitCli.TryFind();
                 if (gitExe is null && GitCalendarSync.IsValidUrl(options.RepoUrl) && GitCalendarSync.IsValidFolder(options.Folder))
                 {
@@ -109,11 +116,25 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
                 var engine = new GitCalendarSync(db, new CalendarSnapshot(db, clock, holidaysPath), new GitCli(gitExe));
                 return await engine.RunAsync(options, cts.Token).ConfigureAwait(false);
             });
+
+            try { report = await Round(options); }
+            catch (GitException ex) when (ex.NeedsConfirmation && userInitiated && Confirm is not null)
+            {
+                AppLog.Write("git sync: 확인 요청 - " + ex.Message);
+                if (!Confirm(ex.Message)) throw;
+                AppLog.Write("git sync: 사용자가 계속하기를 선택했습니다.");
+                report = await Round(options with { Confirmed = true });
+            }
         }
-        catch (GitException ex) { error = ex.Message; networkError = ex.IsTransientNetwork; AppLog.Write("git sync: " + ex.Message + (ex.Detail is { } d ? "\n" + d : "")); }
+        catch (GitException ex)
+        {
+            error = ex.NeedsConfirmation ? "확인이 필요해 아무것도 바꾸지 않았습니다. " + ex.Message : ex.Message;
+            networkError = ex.IsTransientNetwork; needsConfirmation = ex.NeedsConfirmation;
+            AppLog.Write("git sync: " + ex.Message + (ex.Detail is { } d ? "\n" + d : ""));
+        }
         catch (OperationCanceledException) { error = "동기화가 너무 오래 걸려 중단했습니다."; networkError = true; }
         catch (Exception ex) { error = "동기화 중 예상하지 못한 오류: " + ex.Message; AppLog.Write("git sync: " + ex); }
-        finally { Running = false; ProgressStatus = null; LastErrorWasNetwork = error is not null && networkError; }
+        finally { Running = false; ProgressStatus = null; LastErrorWasNetwork = error is not null && networkError; LastErrorNeedsConfirmation = needsConfirmation; }
 
         string stamp = DateTime.Now.ToString("M월 d일 HH:mm", System.Globalization.CultureInfo.GetCultureInfo("ko-KR"));
         string text = error is null ? $"{stamp} 성공 - {report!.Summary()}" + (report.Warnings.Count > 0 ? "\n" + string.Join("\n", report.Warnings.Take(3)) : "")
