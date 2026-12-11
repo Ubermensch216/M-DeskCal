@@ -39,6 +39,8 @@ public partial class MainWindow : Window
 
     private ItemRepository? _items;
     private readonly Dictionary<DateOnly, Border> _cells = [];
+    private readonly Dictionary<DateOnly, CellVisual> _cellVisuals = [];
+    private readonly List<(string EventId, DateOnly OccDate, FrameworkElement Element)> _eventRowElements = [];
     private DateOnly? _editingDay;
 
     private EventRepository? _events;
@@ -68,6 +70,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         System.Windows.DataObject.AddPastingHandler(EditorBox, EditorBox_Pasting);
         System.Windows.DataObject.AddPastingHandler(ChatPromptBox, ChatPromptBox_Pasting);
+        Root.LostMouseCapture += (_, _) => { if (IsDragging) CancelDrag(); };
         SourceInitialized += (_, _) =>
         {
             _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
@@ -134,7 +137,7 @@ public partial class MainWindow : Window
     internal void SetContentHidden(bool hidden)
     {
         if (_contentHidden == hidden) return;
-        if (hidden) CloseChatPromptBox();
+        if (hidden) { CancelDrag(); CloseChatPromptBox(); }
         if (hidden && _editingDay is not null) CommitEditor();
         _contentHidden = hidden;
         Render();
@@ -316,7 +319,7 @@ public partial class MainWindow : Window
     private System.Windows.Threading.DispatcherTimer? _dragPassTimer;
 
     private bool IconHolesWanted =>
-        IsVisible && _attached && !_editMode && !DesktopHost.IsFloating(this) && _editingDay is null && !IsChatPromptActive() && _busy == 0;
+        IsVisible && _attached && !_editMode && !DesktopHost.IsFloating(this) && _editingDay is null && !IsChatPromptActive() && !IsDragging && _busy == 0;
 
     /// <summary>Re-read the desktop icon positions and cut the board's holes to match (cheap when nothing moved).</summary>
     internal void UpdateIconHoles()
@@ -400,6 +403,7 @@ public partial class MainWindow : Window
 
     internal void HideBoard()
     {
+        CancelDrag();
         if (_editMode) SetEditMode(false);
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();
@@ -440,13 +444,13 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             bool keepingPeek = _peekBehind is { } w && w.TryGetTarget(out var front) && front.IsVisible && front.IsActive;
-            if (!_editMode && IsVisible && !IsActive && !keepingPeek && _busy == 0)
+            if (!_editMode && IsVisible && !IsActive && !keepingPeek && !IsDragging && _busy == 0)
             {
                 _peekBehind = null;
                 DesktopHost.Repin(this);
             }
             if (!_dragPassThrough) UpdateIconHoles();
-            if (Today() != _renderedToday && _editingDay is null) Render();
+            if (Today() != _renderedToday && _editingDay is null && !IsDragging) Render();
             else ApplySkin();     // cheap unless the rotation moved on to the next picture
         };
         t.Start();
@@ -457,6 +461,7 @@ public partial class MainWindow : Window
     {
         base.OnDeactivated(e);
         if (_busy > 0) return;                         // an option popup or dialog of the editor has the focus
+        CancelDrag();
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();   // never lose typed text when focus moves away
         else if (!_editMode && _attached && IsVisible) { _peekBehind = null; DesktopHost.Repin(this); }
@@ -465,6 +470,7 @@ public partial class MainWindow : Window
     public void SetEditMode(bool on)
     {
         if (on == _editMode) return;
+        if (on) CancelDrag();
         if (on && !IsVisible) ShowBoard();
         if (on) CloseChatPromptBox();
         if (on && _editingDay is not null) CommitEditor();
@@ -501,10 +507,63 @@ public partial class MainWindow : Window
         if (_editMode && !e.Handled) DragMove();
     }
 
+    protected override void OnPreviewMouseMove(System.Windows.Input.MouseEventArgs e)
+    {
+        base.OnPreviewMouseMove(e);
+        if (_drag is null) return;
+        if (e.LeftButton != MouseButtonState.Pressed) { CancelDrag(); return; }
+        var pos = e.GetPosition(Root);
+        if (!_drag.Active)
+        {
+            double threshold = Math.Max(6.0, Math.Max(SystemParameters.MinimumHorizontalDragDistance, SystemParameters.MinimumVerticalDragDistance));
+            if (Math.Abs(pos.X - _drag.StartPoint.X) < threshold && Math.Abs(pos.Y - _drag.StartPoint.Y) < threshold) return;
+            ActivateDrag(pos);
+        }
+        else
+        {
+            UpdateDrag(pos);
+        }
+    }
+
+    protected override void OnPreviewMouseLeftButtonUp(MouseButtonEventArgs e)
+    {
+        base.OnPreviewMouseLeftButtonUp(e);
+        if (_drag is null) return;
+        if (_drag.Active)
+        {
+            e.Handled = true;
+            CompleteDrag(e.GetPosition(Root));
+        }
+        else
+        {
+            _drag = null;
+        }
+    }
+
+    protected override void OnPreviewMouseRightButtonDown(MouseButtonEventArgs e)
+    {
+        base.OnPreviewMouseRightButtonDown(e);
+        if (IsDragging) { e.Handled = true; CancelDrag(); }
+    }
+
+    protected override void OnPreviewKeyDown(KeyEventArgs e)
+    {
+        base.OnPreviewKeyDown(e);
+        if (IsDragging && e.Key == Key.Escape) { e.Handled = true; CancelDrag(); }
+    }
+
     protected override void OnMouseWheel(MouseWheelEventArgs e)
     {
         base.OnMouseWheel(e);
-        if (_editingDay is null) Navigate(e.Delta > 0 ? -1 : +1);
+        if (_editingDay is null && e.Delta != 0)
+        {
+            Navigate(e.Delta > 0 ? -1 : +1);
+            if (IsDragging)
+            {
+                GridHost.UpdateLayout();
+                UpdateDrag(e.GetPosition(Root), forceVisualUpdate: true);
+            }
+        }
     }
 
     private void Navigate(int direction)
@@ -796,6 +855,7 @@ public partial class MainWindow : Window
     internal void OpenEditor(DateOnly date)
     {
         if (_items is null || _editMode || !Guard()) return;
+        CancelDrag();
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();
         _editingDay = date;
@@ -1317,6 +1377,10 @@ public partial class MainWindow : Window
         _itemTags = _contentHidden || _tags is null ? [] : _tags.GetAllEntityTags(EntityNames.Item);
         _cellBgs = _contentHidden ? [] : LoadCellBgs();
         _cells.Clear();
+        _cellVisuals.Clear();
+        _eventRowElements.Clear();
+        _dragHighlightedDates.Clear();
+        if (_drag is { Active: true }) _drag.RenderedDuringDrag = true;
         ApplySkin();
 
         // frame: background, opacity, shadow
@@ -1650,9 +1714,10 @@ public partial class MainWindow : Window
         var hoverBg = new SolidColorBrush(restColor.A < 0x14
             ? WithAlpha(((SolidColorBrush)text).Color, 0x14)
             : WithAlpha(restColor, (byte)Math.Min(0xFF, restColor.A + 0x1C)));
-        border.MouseEnter += (_, _) => { if (!_editMode) border.Background = hoverBg; };
-        border.MouseLeave += (_, _) => border.Background = restBg;
+        border.MouseEnter += (_, _) => { if (!_editMode && !IsDragging) border.Background = hoverBg; };
+        border.MouseLeave += (_, _) => { if (!IsDragging) border.Background = restBg; };
         _cells[cell.Date] = border;
+        _cellVisuals[cell.Date] = new CellVisual(border, restBg, border.BorderBrush, border.BorderThickness);
         return border;
     }
 
@@ -1813,7 +1878,16 @@ public partial class MainWindow : Window
             Cursor = System.Windows.Input.Cursors.Hand,
             Child = child,
         };
-        row.MouseLeftButtonDown += (_, e) => { e.Handled = true; if (e.ClickCount == 2 && !_editMode) EditEvent(occ); };
+        if (IsDraggedEvent(occ)) row.Opacity = 0.35;
+        _eventRowElements.Add((occ.Event.Id, occ.Date, row));
+        string dragLabel = (time is not null ? time + " " : "") + (masked ? "🔒 비공개 일정" : occ.Event.Title);
+        row.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            if (_editMode || _contentHidden) return;
+            if (e.ClickCount >= 2) { CancelDrag(); EditEvent(occ); return; }
+            if (e.ClickCount == 1) BeginDragPending(new DragState(null, occ, day, e.GetPosition(Root), dragLabel, color, repeating, row));
+        };
         row.ContextMenu = BuildEventMenu(occ);
         return row;
     }
@@ -1851,6 +1925,7 @@ public partial class MainWindow : Window
     private void RunEventEditor(string? eventId, DateOnly date)
     {
         if (_series is null || _editMode || !Guard()) return;
+        CancelDrag();
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();
         var win = new EventEditorWindow(_series, eventId, date, _countdowns, _store, GetCellBg, SetCellBg, _tags, _settings.UnknownTag);
@@ -2026,6 +2101,15 @@ public partial class MainWindow : Window
             row.Children.Add(marks);
         }
 
+        if (IsDraggedItem(item)) row.Opacity = 0.35;
+        string dragLabel = masked ? "🔒 비공개 항목" : item.Content;
+        var dragAccent = tagBrush ?? (item.TextColor is not null ? fg : DefaultEventBrush);
+        row.MouseLeftButtonDown += (_, e) =>
+        {
+            if (_editMode || _contentHidden) return;
+            if (e.ClickCount >= 2) { CancelDrag(); return; }    // let double-click bubble to the cell to open the day editor
+            if (e.ClickCount == 1) BeginDragPending(new DragState(item, null, date, e.GetPosition(Root), dragLabel, dragAccent, false, row));
+        };
         row.ContextMenu = BuildItemMenu(item, date);
         return row;
     }
@@ -2064,6 +2148,309 @@ public partial class MainWindow : Window
             Render();
         }
         SendBack();
+    }
+
+    // ---- drag and drop -----------------------------------------------------
+
+    private sealed record CellVisual(Border Border, WpfBrush Background, WpfBrush BorderBrush, Thickness BorderThickness);
+
+    private sealed class DragState(
+        Item? item,
+        EventOccurrence? ev,
+        DateOnly sourceDate,
+        Point startPoint,
+        string label,
+        WpfBrush accent,
+        bool isRepeating,
+        FrameworkElement sourceElement)
+    {
+        public Item? Item { get; } = item;
+        public EventOccurrence? Event { get; } = ev;
+        public DateOnly SourceDate { get; } = sourceDate;
+        public Point StartPoint { get; } = startPoint;
+        public string Label { get; } = label;
+        public WpfBrush Accent { get; } = accent;
+        public bool IsRepeating { get; } = isRepeating;
+        public FrameworkElement SourceElement { get; } = sourceElement;
+        public bool Active { get; set; }
+        public DateOnly? HoverDate { get; set; }
+        public bool RenderedDuringDrag { get; set; }
+    }
+
+    private DragState? _drag;
+    private readonly List<DateOnly> _dragHighlightedDates = [];
+    private readonly List<(FrameworkElement Element, double OriginalOpacity)> _dimmedDragElements = [];
+    private static readonly SolidColorBrush DragDropFillPrimary = UiColors.Frozen(Color.FromArgb(0x48, 0x3B, 0x82, 0xF6));
+    private static readonly SolidColorBrush DragDropBorderPrimary = UiColors.Frozen(Color.FromArgb(0xEE, 0x6E, 0xA8, 0xFF));
+    private static readonly SolidColorBrush DragDropFillSpan = UiColors.Frozen(Color.FromArgb(0x2C, 0x3B, 0x82, 0xF6));
+    private static readonly SolidColorBrush DragDropBorderSpan = UiColors.Frozen(Color.FromArgb(0x99, 0x6E, 0xA8, 0xFF));
+
+    private bool IsDragging => _drag is { Active: true };
+
+    private bool IsDraggedItem(Item item) => _drag is { Active: true, Item: { } it } && it.Id == item.Id;
+
+    private bool IsDraggedEvent(EventOccurrence occ) =>
+        _drag is { Active: true, Event: { } ev } && ev.Event.Id == occ.Event.Id && ev.Date == occ.Date;
+
+    private void BeginDragPending(DragState state)
+    {
+        if (_editMode || _contentHidden || _editingDay is not null) return;
+        CancelDrag();
+        _drag = state;
+    }
+
+    private void ActivateDrag(Point pos)
+    {
+        if (_drag is null || _drag.Active) return;
+        CloseChatPromptBox();
+        ClearIconHoles();
+        _drag.Active = true;
+        DimDragSources(true);
+
+        var font = new FontFamily(_settings.FontFamily);
+        DragGhostTitle.FontFamily = font;
+        DragGhostTitle.FontSize = Math.Max(10, _settings.FontSize - 3);
+        DragGhostTitle.Text = _drag.Label;
+        DragGhostSub.FontFamily = font;
+        DragGhostAccent.Background = _drag.Accent;
+        DragOverlay.Visibility = Visibility.Visible;
+        Root.Cursor = System.Windows.Input.Cursors.SizeAll;
+
+        if (!Root.CaptureMouse())
+        {
+            CancelDrag();
+            return;
+        }
+        UpdateDrag(pos, forceVisualUpdate: true);
+    }
+
+    private void UpdateDrag(Point pos, bool forceVisualUpdate = false)
+    {
+        if (_drag is not { Active: true } drag) return;
+        var hit = HitTestCell(pos);
+        if (forceVisualUpdate || hit != drag.HoverDate)
+        {
+            drag.HoverDate = hit;
+            ApplyDragHighlights(drag, hit);
+            DragGhostSub.Text = FormatDragHint(drag, hit);
+        }
+        PositionDragGhost(pos);
+    }
+
+    private void PositionDragGhost(Point pos)
+    {
+        DragGhost.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        double w = DragGhost.DesiredSize.Width > 0 ? DragGhost.DesiredSize.Width : DragGhost.ActualWidth;
+        double h = DragGhost.DesiredSize.Height > 0 ? DragGhost.DesiredSize.Height : DragGhost.ActualHeight;
+        double maxX = Math.Max(4, Root.ActualWidth - w - 4);
+        double maxY = Math.Max(4, Root.ActualHeight - h - 4);
+        Canvas.SetLeft(DragGhost, Math.Clamp(pos.X + 14, 4, maxX));
+        Canvas.SetTop(DragGhost, Math.Clamp(pos.Y + 12, 4, maxY));
+    }
+
+    private DateOnly? HitTestCell(Point posInRoot)
+    {
+        double pad = _settings.CellGap / 2.0 + 0.5;
+        DateOnly? paddedMatch = null;
+        foreach (var (date, border) in _cells)
+        {
+            if (!border.IsLoaded || border.ActualWidth <= 0 || border.ActualHeight <= 0) continue;
+            var rect = border.TransformToAncestor(Root).TransformBounds(new Rect(0, 0, border.ActualWidth, border.ActualHeight));
+            if (rect.Contains(posInRoot)) return date;
+            if (paddedMatch is null)
+            {
+                rect.Inflate(pad, pad);
+                if (rect.Contains(posInRoot)) paddedMatch = date;
+            }
+        }
+        return paddedMatch;
+    }
+
+    private void ApplyDragHighlights(DragState drag, DateOnly? hoverDate)
+    {
+        ClearDragHighlights();
+        if (hoverDate is not { } dst || dst == drag.SourceDate) return;
+
+        DateOnly rangeStart = dst, rangeEnd = dst;
+        if (drag.Event is { } occ && occ.IsMultiDay)
+        {
+            int shift = dst.DayNumber - drag.SourceDate.DayNumber;
+            rangeStart = occ.Date.AddDays(shift);
+            rangeEnd = occ.EndDate.AddDays(shift);
+        }
+
+        for (var d = rangeStart; d <= rangeEnd; d = d.AddDays(1))
+        {
+            if (!_cellVisuals.TryGetValue(d, out var vis)) continue;
+            bool primary = d == dst;
+            vis.Border.Background = primary ? DragDropFillPrimary : DragDropFillSpan;
+            vis.Border.BorderBrush = primary ? DragDropBorderPrimary : DragDropBorderSpan;
+            vis.Border.BorderThickness = new Thickness(primary ? 2 : 1.5);
+            _dragHighlightedDates.Add(d);
+        }
+    }
+
+    private void ClearDragHighlights()
+    {
+        foreach (var d in _dragHighlightedDates)
+        {
+            if (_cellVisuals.TryGetValue(d, out var vis))
+            {
+                vis.Border.Background = vis.Background;
+                vis.Border.BorderBrush = vis.BorderBrush;
+                vis.Border.BorderThickness = vis.BorderThickness;
+            }
+        }
+        _dragHighlightedDates.Clear();
+    }
+
+    private void DimDragSources(bool dim)
+    {
+        if (dim)
+        {
+            _dimmedDragElements.Clear();
+            if (_drag is null) return;
+            if (_drag.Event is { } occ)
+            {
+                foreach (var (eid, occDate, el) in _eventRowElements)
+                {
+                    if (eid == occ.Event.Id && occDate == occ.Date)
+                    {
+                        _dimmedDragElements.Add((el, el.Opacity));
+                        el.Opacity = Math.Min(el.Opacity, 0.35);
+                    }
+                }
+            }
+            else
+            {
+                _dimmedDragElements.Add((_drag.SourceElement, _drag.SourceElement.Opacity));
+                _drag.SourceElement.Opacity = Math.Min(_drag.SourceElement.Opacity, 0.35);
+            }
+        }
+        else
+        {
+            foreach (var (el, orig) in _dimmedDragElements) el.Opacity = orig;
+            _dimmedDragElements.Clear();
+        }
+    }
+
+    private static string FormatDragHint(DragState drag, DateOnly? hoverDate)
+    {
+        if (hoverDate is not { } dst) return "취소 (달력 셀 위에 놓으세요)";
+        if (dst == drag.SourceDate) return "다른 날짜로 이동 (휠: 월 이동 · Esc: 취소)";
+
+        string repeatSuffix = drag.IsRepeating ? " · 반복" : "";
+        if (drag.Event is { } occ && occ.IsMultiDay)
+        {
+            int shift = dst.DayNumber - drag.SourceDate.DayNumber;
+            var s0 = occ.Date.AddDays(shift);
+            var s1 = occ.EndDate.AddDays(shift);
+            return $"{s0.Month}/{s0.Day} ~ {s1.Month}/{s1.Day}로 이동{repeatSuffix}";
+        }
+
+        string dow = CultureInfo.CurrentCulture.DateTimeFormat.GetAbbreviatedDayName(dst.DayOfWeek);
+        return $"{dst.Month}월 {dst.Day}일 ({dow})로 이동{repeatSuffix}";
+    }
+
+    private bool EndDragVisuals()
+    {
+        bool needRender = _drag is { Active: true, RenderedDuringDrag: true };
+        _drag = null;
+        ClearDragHighlights();
+        DimDragSources(false);
+        DragOverlay.Visibility = Visibility.Collapsed;
+        Root.Cursor = null;
+        if (Root.IsMouseCaptured) Root.ReleaseMouseCapture();
+        return needRender;
+    }
+
+    private void CancelDrag()
+    {
+        if (_drag is null) return;
+        bool wasActive = _drag.Active;
+        bool needRender = EndDragVisuals();
+        if (needRender) Render(followDayChange: false);
+        if (wasActive) UpdateIconHoles();
+    }
+
+    private void CompleteDrag(Point pos)
+    {
+        var drag = _drag;
+        if (drag is null || !drag.Active) { CancelDrag(); return; }
+
+        var targetDate = HitTestCell(pos);
+        bool needRender = EndDragVisuals();
+
+        if (targetDate is not { } dst || dst == drag.SourceDate || !Guard())
+        {
+            if (needRender) Render(followDayChange: false);
+            UpdateIconHoles();
+            return;
+        }
+
+        if (drag.Item is { } item)
+        {
+            if (!MoveDraggedItem(item, dst) && needRender) Render(followDayChange: false);
+            UpdateIconHoles();
+        }
+        else if (drag.Event is { } occ)
+        {
+            if (!MoveDraggedEvent(occ, drag.SourceDate, dst) && needRender) Render(followDayChange: false);
+        }
+        else
+        {
+            if (needRender) Render(followDayChange: false);
+            UpdateIconHoles();
+        }
+    }
+
+    private bool MoveDraggedItem(Item item, DateOnly targetDate)
+    {
+        if (_items is null) return false;
+        bool hadCountdown = !string.IsNullOrEmpty(item.CountdownId);
+        bool hadReminder = _itemsWithReminder.Contains(item.Id);
+        if (_items.Move(item.Id, DayKey(targetDate)))
+        {
+            Render(followDayChange: false);
+            if (hadReminder) RemindersChanged?.Invoke();
+            if (hadCountdown) CountdownsChanged?.Invoke();
+            return true;
+        }
+        return false;
+    }
+
+    private bool MoveDraggedEvent(EventOccurrence occ, DateOnly sourceCellDate, DateOnly targetDate)
+    {
+        if (_series is null) { UpdateIconHoles(); return false; }
+        int shiftDays = targetDate.DayNumber - sourceCellDate.DayNumber;
+        if (shiftDays == 0) { UpdateIconHoles(); return false; }
+
+        bool repeating = RecurrenceRule.From(occ.Event).IsRepeating;
+        CalendarMoveHelper.MoveEventResult res;
+        try
+        {
+            res = CalendarMoveHelper.MoveEvent(_series, occ, shiftDays, () =>
+            {
+                _busy++;
+                try { return ScopeDialog.Ask(this, "이동"); }
+                finally { _busy--; }
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            Log("move event: " + ex.Message);
+            res = default;
+        }
+
+        if (res.Changed)
+        {
+            Render(followDayChange: false);
+            RemindersChanged?.Invoke();
+            if (res.CountdownChanged) CountdownsChanged?.Invoke();
+        }
+        if (repeating) SendBack();
+        else UpdateIconHoles();
+        return res.Changed;
     }
 
     // ---- context menus -----------------------------------------------------

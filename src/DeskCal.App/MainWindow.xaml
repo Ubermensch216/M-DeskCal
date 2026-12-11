@@ -238,6 +238,27 @@
                     </DockPanel>
                 </Border>
             </Grid>
+
+            <!-- Drag-and-drop ghost preview (non-hit-testable; lives above the grid so wheel month-switches keep it visible) -->
+            <Canvas x:Name="DragOverlay" Grid.RowSpan="3" Visibility="Collapsed" IsHitTestVisible="False" ClipToBounds="True">
+                <Border x:Name="DragGhost" CornerRadius="6" Padding="8,5"
+                        Background="#EB182430" BorderBrush="#CC6EA8FF" BorderThickness="1.2"
+                        MaxWidth="250" Opacity="0.95">
+                    <Border.Effect>
+                        <DropShadowEffect BlurRadius="12" ShadowDepth="2" Opacity="0.5" Color="Black"/>
+                    </Border.Effect>
+                    <DockPanel>
+                        <Border x:Name="DragGhostAccent" DockPanel.Dock="Left" Width="3" CornerRadius="1.5"
+                                Background="#FF6EA8FF" Margin="0,1,7,1"/>
+                        <StackPanel Orientation="Vertical">
+                            <TextBlock x:Name="DragGhostTitle" Foreground="White" FontWeight="SemiBold"
+                                       TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                            <TextBlock x:Name="DragGhostSub" Foreground="#FFB8D4FF" FontSize="10.5"
+                                       Margin="0,1,0,0" TextTrimming="CharacterEllipsis" TextWrapping="NoWrap"/>
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+            </Canvas>
         </Grid>
         </Border>
         <!-- Position/size adjustment overlay: 4-sided dashed border + 8-way resize handles -->

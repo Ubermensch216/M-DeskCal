@@ -102,6 +102,7 @@ internal static class DevHarness
             ItemOptionChecks(board, items, settings, countdowns, today, dir, report);
 
             EventEditorSelfTests(series, events, reminders, countdowns, settings, today, dir, report);
+            DragMoveSelfTests(series, events, items, countdowns, today, report);
             BugiScheduleSelfTests(items, events, days, today, dir, report);
             SearchHistoryCountdownChecks(board, items, search, history, countdowns, today, dir, report);
             ExchangeChecks(exchange, dir, report);
@@ -484,6 +485,86 @@ internal static class DevHarness
         report.AppendLine($"{(ok ? "PASS" : "FAIL")}: Bugi schedule share (events={ea.Count}/{expected}, dates={dates}, timed={timed}, titles={titled}, withheld={hidden}, noBody={noBody})");
         bool title = BugiSchedule.Title("  첫 줄  \r\n둘째 줄") == "첫 줄" && BugiSchedule.Title(new string('가', 150)).Length == BugiSchedule.MaxTitle;
         report.AppendLine($"{(title ? "PASS" : "FAIL")}: Bugi schedule titles keep the first line, at most {BugiSchedule.MaxTitle} chars");
+    }
+
+    private static void DragMoveSelfTests(EventSeriesService series, EventRepository events, ItemRepository items, CountdownRepository countdowns, DateOnly today, StringBuilder report)
+    {
+        // 1. Timed event: date moves +4 days, start/end clock times stay intact
+        var timed = series.Create(Draft("드래그 시간 일정", today, new TimeOnly(14, 30), new TimeOnly(16, 0), RecurrenceRule.None));
+        var timedOcc = new EventOccurrence(timed, today, today, new TimeOnly(14, 30), new TimeOnly(16, 0));
+        var r1 = CalendarMoveHelper.MoveEvent(series, timedOcc, +4, () => SeriesScope.Cancel);
+        var timedAfter = series.Load(timed.Id);
+        bool okTimed = r1.Changed && timedAfter is not null
+            && timedAfter.StartDate == today.AddDays(4)
+            && timedAfter.EndDate == today.AddDays(4)
+            && timedAfter.StartTime == new TimeOnly(14, 30)
+            && timedAfter.EndTime == new TimeOnly(16, 0);
+        report.AppendLine($"{(okTimed ? "PASS" : "FAIL")}: drag move timed event keeps time ({timedAfter?.StartDate} {timedAfter?.StartTime}-{timedAfter?.EndTime})");
+
+        // 2. Multi-day all-day event: preserves 3-day span
+        var multi = series.Create(new EventDraft("드래그 다일 일정", "", today, null, today.AddDays(2), null, RecurrenceRule.None, "#FFA94D", []));
+        var multiOcc = new EventOccurrence(multi, today, today.AddDays(2), null, null);
+        var r2 = CalendarMoveHelper.MoveEvent(series, multiOcc, +5, () => SeriesScope.Cancel);
+        var multiAfter = series.Load(multi.Id);
+        bool okMulti = r2.Changed && multiAfter is not null
+            && multiAfter.StartDate == today.AddDays(5)
+            && multiAfter.EndDate == today.AddDays(7)
+            && multiAfter.AllDay;
+        report.AppendLine($"{(okMulti ? "PASS" : "FAIL")}: drag move multi-day event keeps span ({multiAfter?.StartDate}..{multiAfter?.EndDate})");
+
+        // 3. Repeating weekly event with explicit BYDAY mask: This / All / Future scopes
+        int startDowBit = 1 << (int)today.DayOfWeek;
+        var weeklyRule = new RecurrenceRule { Kind = RepeatKind.Weekly, WeekdaysMask = startDowBit, Until = today.AddDays(21) };
+        var rep = series.Create(Draft("드래그 반복 일정", today, new TimeOnly(9, 0), new TimeOnly(10, 0), weeklyRule));
+        var secondOcc = new EventOccurrence(rep, today.AddDays(7), today.AddDays(7), new TimeOnly(9, 0), new TimeOnly(10, 0));
+        var rThis = CalendarMoveHelper.MoveEvent(series, secondOcc, +2, () => SeriesScope.This);
+        var occAfterThis = EventOccurrences.Expand(events.GetAllActive(), events.GetExceptions(), today, today.AddDays(28))
+            .Where(o => o.Event.Title == "드래그 반복 일정").Select(o => o.Date).ToList();
+        bool okThis = rThis.Changed
+            && !occAfterThis.Contains(today.AddDays(7))
+            && occAfterThis.Contains(today.AddDays(9))
+            && occAfterThis.Contains(today.AddDays(14));
+        report.AppendLine($"{(okThis ? "PASS" : "FAIL")}: drag move repeating event (This) detaches occurrence");
+
+        // Shift All by +1 day: start, BYDAY mask, and Until all shift +1
+        var repFresh = events.Get(rep.Id)!;
+        var firstOcc = new EventOccurrence(repFresh, today, today, new TimeOnly(9, 0), new TimeOnly(10, 0));
+        var rAll = CalendarMoveHelper.MoveEvent(series, firstOcc, +1, () => SeriesScope.All);
+        var repAllAfter = series.Load(rep.Id);
+        int expectedDowBit = 1 << (int)today.AddDays(1).DayOfWeek;
+        bool okAll = rAll.Changed && repAllAfter is not null
+            && repAllAfter.StartDate == today.AddDays(1)
+            && repAllAfter.Rule.WeekdaysMask == expectedDowBit
+            && repAllAfter.Rule.Until == today.AddDays(22);
+        report.AppendLine($"{(okAll ? "PASS" : "FAIL")}: drag move repeating event (All) shifts start/BYDAY/until");
+
+        // Shift Future past Until: validates and splits cleanly
+        var repFresh2 = events.Get(rep.Id)!;
+        var lastOccDate = today.AddDays(15);
+        var futOcc = new EventOccurrence(repFresh2, lastOccDate, lastOccDate, new TimeOnly(9, 0), new TimeOnly(10, 0));
+        var rFut = CalendarMoveHelper.MoveEvent(series, futOcc, +10, () => SeriesScope.Future);
+        bool okFut = rFut.Changed && EventOccurrences.Expand(events.GetAllActive(), events.GetExceptions(), today, today.AddDays(40))
+            .Any(o => o.Event.Title == "드래그 반복 일정" && o.Date == lastOccDate.AddDays(10));
+        report.AppendLine($"{(okFut ? "PASS" : "FAIL")}: drag move repeating event (Future) past Until splits safely");
+
+        // 4. Item move with linked D-day
+        string fromDay = today.AddDays(1).ToString("yyyy-MM-dd");
+        string toDay = today.AddDays(6).ToString("yyyy-MM-dd");
+        var item = items.Add(fromDay, "드래그 할일");
+        var cd = new Countdown(Guid.NewGuid().ToString("N"), item.Content, fromDay, CountdownType.Custom, false, false, false);
+        countdowns.Upsert(cd);
+        items.SetCountdown(item.Id, cd.Id);
+        bool itemMoved = items.Move(item.Id, toDay);
+        var itemAfter = items.Get(item.Id);
+        var cdAfter = countdowns.List().FirstOrDefault(c => c.Id == cd.Id);
+        bool okItem = itemMoved && itemAfter?.Day == toDay && cdAfter?.Date == toDay;
+        report.AppendLine($"{(okItem ? "PASS" : "FAIL")}: drag move item updates day and linked D-day");
+
+        // Clean up scratch drag test entities so snapshots stay clean
+        series.DeleteAll(timed.Id);
+        series.DeleteAll(multi.Id);
+        foreach (var e in events.GetAllActive().Where(e => e.Title == "드래그 반복 일정")) series.DeleteAll(e.Id);
+        items.SoftDelete(item.Id);
     }
 
     private static string RecurrenceExpanderDow(DateOnly d) => new[] { "SU", "MO", "TU", "WE", "TH", "FR", "SA" }[(int)d.DayOfWeek];
