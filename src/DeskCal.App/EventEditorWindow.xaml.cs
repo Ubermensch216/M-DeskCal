@@ -2,10 +2,13 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 using DeskCal.Core;
 using DeskCal.Data;
+using Forms = System.Windows.Forms;
 using Border = System.Windows.Controls.Border;
 using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
@@ -90,10 +93,8 @@ public partial class EventEditorWindow : Window
     [
         ("30분", 30),
         ("1시간", 60),
-        ("1시간 30분", 90),
         ("2시간", 120),
         ("3시간", 180),
-        ("종료 없음", null),
     ];
 
     private readonly List<(Button Btn, int? Minutes)> _durationChips = [];
@@ -126,12 +127,16 @@ public partial class EventEditorWindow : Window
                              TagRepository? tags = null, UnknownTagPolicy unknownTagPolicy = UnknownTagPolicy.Ask)
     {
         InitializeComponent();
+        MaxHeight = Math.Max(480, SystemParameters.WorkArea.Height - 40);
+        Loaded += Window_Loaded;
+        SizeChanged += Window_SizeChanged;
         _svc = svc; _eventId = eventId; _occurrence = occurrence;
         _countdowns = countdowns; _store = store;
         _getCellBg = getCellBg; _setCellBg = setCellBg;
         _tags = tags; _unknownTagPolicy = unknownTagPolicy;
         if (_tags is not null) _tagAutocomplete = HashAutocomplete.AttachToTextBox(TitleBox, () => _tags.List(includeArchived: false));
         OptTagBtn.Visibility = _tags is not null ? Visibility.Visible : Visibility.Collapsed;
+        OptTileGrid.Columns = _tags is not null ? 6 : 5;
 
         foreach (var (label, _, _) in Repeats) RepeatBox.Items.Add(label);
         foreach (var label in new[] { "계속", "횟수", "종료일" }) EndKindBox.Items.Add(label);
@@ -949,7 +954,68 @@ public partial class EventEditorWindow : Window
     private void BodyBox_TextChanged(object sender, TextChangedEventArgs e)
     {
         if (!_loading)
+        {
             BodyPlaceholder.Visibility = string.IsNullOrEmpty(BodyBox.Text) ? Visibility.Visible : Visibility.Collapsed;
+            KeepBodyCaretVisible();
+        }
+    }
+
+    private void BodyBox_SelectionChanged(object sender, RoutedEventArgs e)
+    {
+        if (!_loading) KeepBodyCaretVisible();
+    }
+
+    private void BodyBox_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (BodyScrollViewer.ScrollableHeight <= 0 || e.Delta == 0) return;
+        BodyScrollViewer.ScrollToVerticalOffset(BodyScrollViewer.VerticalOffset - e.Delta / 2.5);
+        e.Handled = true;
+    }
+
+    private void KeepBodyCaretVisible()
+    {
+        if (!BodyBox.IsKeyboardFocused || BodyScrollViewer.ScrollableHeight <= 0) return;
+        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (!BodyBox.IsKeyboardFocused || BodyScrollViewer.ScrollableHeight <= 0) return;
+            var rect = BodyBox.GetRectFromCharacterIndex(BodyBox.CaretIndex);
+            if (!rect.IsEmpty)
+                BodyBox.BringIntoView(new Rect(rect.X, rect.Y, Math.Max(1, rect.Width), rect.Height + 14));
+        });
+    }
+
+    private void Window_Loaded(object sender, RoutedEventArgs e) => ClampToWorkArea();
+
+    private void Window_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (IsLoaded && e.HeightChanged) ClampToWorkArea();
+    }
+
+    private void ClampToWorkArea()
+    {
+        var wa = GetMonitorWorkArea();
+        double maxH = Math.Max(480, wa.Height - 40);
+        if (Math.Abs(MaxHeight - maxH) > 1) MaxHeight = maxH;
+
+        // Skip off-screen snapshot windows positioned at (-20000, -20000).
+        if (Left < -10000 || Top < -10000) return;
+        double h = ActualHeight > 0 ? ActualHeight : Height;
+        if (double.IsNaN(h) || h <= 0) return;
+        if (Top + h > wa.Bottom) Top = Math.Max(wa.Top, wa.Bottom - h);
+        else if (Top < wa.Top) Top = wa.Top;
+    }
+
+    private Rect GetMonitorWorkArea()
+    {
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && PresentationSource.FromVisual(this)?.CompositionTarget is { } ct)
+        {
+            var area = Forms.Screen.FromHandle(hwnd).WorkingArea;
+            var tl = ct.TransformFromDevice.Transform(new System.Windows.Point(area.Left, area.Top));
+            var br = ct.TransformFromDevice.Transform(new System.Windows.Point(area.Right, area.Bottom));
+            return new Rect(tl, br);
+        }
+        return SystemParameters.WorkArea;
     }
 
     private void Repeat_Changed(object sender, SelectionChangedEventArgs e)

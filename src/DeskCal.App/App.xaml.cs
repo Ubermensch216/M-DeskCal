@@ -284,7 +284,7 @@ public partial class App : System.Windows.Application
         {
             // Dev aid: render the UI offscreen and run editor self-tests, then exit.
             var dir = e.Args.First(a => a.StartsWith("--snapshot="))["--snapshot=".Length..];
-            DevHarness.Run(_board, items, series, events, reminders, _days, dir, e.Args.Contains("--seed"), _countdowns!, _searchService!, history, _exchange!, _noteRepo!, _timetableRepo!, settings);
+            DevHarness.Run(_board, items, series, events, reminders, _days, dir, e.Args.Contains("--seed"), _countdowns!, _searchService!, history, _exchange!, _noteRepo!, _timetableRepo!, settings, _tagRepo);
             if (e.Args.Contains("--docshots")) DocShots(dir);
             Shutdown();
             return;

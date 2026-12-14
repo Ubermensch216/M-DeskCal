@@ -17,7 +17,7 @@ internal static class DevHarness
     public static void Run(MainWindow board, ItemRepository items, EventSeriesService series, EventRepository events,
                            ReminderRepository reminders, KoreanDays days, string dir, bool seed,
                            CountdownRepository countdowns, SearchService search, HistoryRepository history, ExchangeService exchange,
-                           NoteRepository notes, TimetableRepository timetable, SettingsStore settings)
+                           NoteRepository notes, TimetableRepository timetable, SettingsStore settings, TagRepository? tags = null)
     {
         Directory.CreateDirectory(dir);
         var report = new StringBuilder();
@@ -101,7 +101,7 @@ internal static class DevHarness
 
             ItemOptionChecks(board, items, settings, countdowns, today, dir, report);
 
-            EventEditorSelfTests(series, events, reminders, countdowns, settings, today, dir, report);
+            EventEditorSelfTests(series, events, reminders, countdowns, settings, today, dir, report, tags);
             DragMoveSelfTests(series, events, items, countdowns, today, report);
             BugiScheduleSelfTests(items, events, days, today, dir, report);
             SearchHistoryCountdownChecks(board, items, search, history, countdowns, today, dir, report);
@@ -363,7 +363,8 @@ internal static class DevHarness
     // ---- event editor driven through its real controls ---------------------------------------
 
     private static void EventEditorSelfTests(EventSeriesService series, EventRepository events, ReminderRepository reminders,
-                                             CountdownRepository countdowns, SettingsStore settings, DateOnly today, string dir, StringBuilder report)
+                                             CountdownRepository countdowns, SettingsStore settings, DateOnly today, string dir, StringBuilder report,
+                                             TagRepository? tags = null)
     {
         var d1 = today.AddDays(1);
 
@@ -448,6 +449,28 @@ internal static class DevHarness
         bool showsOccurrence = w.StartDate.SelectedDate == third.ToDateTime(TimeOnly.MinValue) && w.RepeatBox.SelectedIndex == 2;
         report.AppendLine($"{(showsOccurrence ? "PASS" : "FAIL")}: repeating event shows the occurrence date {third:yyyy-MM-dd}");
         w.Close();
+
+        // 6. compact 6-button bar (with tag), single-row date/time with end date filled, and dynamic height for multi-line memo
+        var demoTag = tags?.Create("Petit+", "#F59E0B", "💰");
+        var memoDraft = new EventDraft(
+            "AI 활용 우수사례 공모전 참석",
+            "09minjin@korea.kr\n장소: 본관 3층 대강당\n준비물: 발표 자료 USB, 명찰\n일정:\n- 10:00 등록 및 입장\n- 10:30 개회식 및 기조강연\n- 13:00 우수사례 발표\n- 16:30 시상식 및 마무리",
+            d1, new TimeOnly(10, 0), d1, new TimeOnly(17, 0),
+            RecurrenceRule.None, null, [], false, null,
+            demoTag is not null ? [demoTag.Id] : null);
+        var memoEv = series.Create(memoDraft);
+        var wShort = new EventEditorWindow(series, null, d1, countdowns, settings, tags: tags);
+        RenderWindow(wShort, Path.Combine(dir, "m5-editor-short.png"), keepOpen: true);
+        double shortHeight = wShort.ActualHeight;
+        wShort.Close();
+        var wMemo = new EventEditorWindow(series, memoEv.Id, d1, countdowns, settings, tags: tags);
+        RenderWindow(wMemo, Path.Combine(dir, "m5-editor-memo.png"), keepOpen: true);
+        double memoHeight = wMemo.ActualHeight;
+        bool memoGrew = memoHeight > shortHeight + 40;
+        report.AppendLine($"{(memoGrew ? "PASS" : "FAIL")}: multi-line memo expands editor window ({shortHeight:0}px -> {memoHeight:0}px)");
+        wMemo.Close();
+        series.DeleteAll(memoEv.Id);
+        if (demoTag is not null) tags!.SoftDelete(demoTag.Id);
 
         // reminder pop-up card with sample messages
         var win = new ReminderWindow(new ReminderPresenter());
