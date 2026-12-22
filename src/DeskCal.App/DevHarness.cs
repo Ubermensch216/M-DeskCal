@@ -375,6 +375,7 @@ internal static class DevHarness
         Shot("dark", plain);
         Shot("many", plain, count: 20);
         check("memo panel scrolls when the memos do not fit", board.Notes.Scroller.ScrollableHeight > 0, "");
+        check("memo panel notes are twice the 102 they were", board.Notes.DevNoteWidth == 204, $"{board.Notes.DevNoteWidth}");
         double one = NotePanel.NoteHeight(11, 1), two = NotePanel.NoteHeight(11, 2);
         check("memo panel notes are as high as their titles need", board.Notes.DevHeights.Take(4).SequenceEqual([one, one, two, one]), string.Join(",", board.Notes.DevHeights.Take(4)));
         Shot("dark-125", plain, scale: 1.25);

@@ -169,7 +169,7 @@ public partial class MainWindow : Window
         small.Render(dv);
         var px = new byte[cols * rows * 4];
         small.CopyPixels(px, cols * 4, 0);
-        int n = Math.Clamp((int)Math.Round(cols * NotePanelView.FullWidth / w), 1, cols), first = Grid.GetColumn(Notes) == 0 ? 0 : cols - n;
+        int n = Math.Clamp((int)Math.Round(cols * (Notes.Width > 0 ? Notes.Width : NotePanelView.FullWidth) / w), 1, cols), first = Grid.GetColumn(Notes) == 0 ? 0 : cols - n;
         double Average(int channel) => Enumerable.Range(0, rows).SelectMany(y => Enumerable.Range(first, n).Select(x => (double)px[(y * cols + x) * 4 + channel])).Average();
         double alpha = Average(3) / 255;
         if (alpha == 0) return seen;         // beside a photo that does not fill the background
