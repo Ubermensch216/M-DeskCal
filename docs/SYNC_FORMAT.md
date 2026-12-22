@@ -32,6 +32,18 @@ my_calendar_sync/
 └─ holidays.json        휴일 보정 파일 (레코드 하나)
 ```
 
+**메모 폴더 분리 (선택, 2026-12-22)**: 기기는 메모만 다른 폴더(예: `my_memo_sync`)로 동기화할 수 있다. 폴더 안의 구조·파일 형식·`format.json`·`README.md`는 위와 똑같고 형식 버전도 v1 그대로다. 기기가 폴더마다 다루는 종류(`FolderSyncOptions.Scope`)만 다르다.
+
+| `Scope` | 다루는 레코드 |
+|---|---|
+| `Everything` (기본) | 전부 — 메모 폴더를 따로 두지 않은 기기 |
+| `WithoutNotes` | `notes/`를 뺀 전부 — 일정 폴더 |
+| `NotesOnly` | `notes/`만 — 메모 폴더 |
+
+- 범위 밖의 파일은 읽지도, 쓰지도, 지우지도 않는다. 그래서 분리하기 전에 일정 폴더에 있던 `notes/`는 그대로 남는다.
+- 메모 폴더 이름은 일정 폴더와 달라야 한다(대소문자만 다른 것도 같은 이름으로 봄, `CalendarFolderLayout.IsSeparateNotesFolder`).
+- 메모를 분류하는 칸(요청 R-4의 `folder`)과는 관계없다. 여기서 폴더는 저장소 안의 동기화 폴더다.
+
 | 규칙 | 내용 |
 |---|---|
 | 레코드 키 | `<종류>/<id>` (예: `items/todo-basic`), 단일 레코드는 `timetable`, `holidays` |
@@ -232,7 +244,8 @@ my_calendar_sync/
 
 - **지운 시각**: 할 일·일정·메모·태그는 소프트 삭제되어 `updated_at`에 지운 시각이 남는다. 디데이·반복 규칙은 행을 지우므로 지운 시각을 모른다.
 - **base는 그 기록을 만든 DB에만 유효하다.** 합의 상태가 바뀔 때마다 새 값을 DB 설정 `foldersync.base_id`와 base 파일의 `calendar`에 함께 적는다. 둘이 다르면(옛 사본·복원한 백업·새 DB) base를 버리고 첫 동기화로 합친다 — 그 DB에 없는 것을 "지움"으로 보지 않는다. `calendar`가 없는 옛 base 파일은 그대로 믿고 다음 저장 때 붙인다.
-- **위험한 라운드는 묻는다** (`FolderSyncOptions.AskBeforeRisk`, 데스크톱은 켬): 위의 DB 불일치이거나, 한쪽에서 지우는 레코드가 10개 이상이면서 전체의 4분의 1 이상이면 아무것도 바꾸지 않고 `GitException.NeedsConfirmation`으로 멈춘다. 사용자가 동의하면 `Confirmed`로 다시 돌린다.
+- **폴더마다 base를 따로 둔다.** `NotesOnly` 라운드는 자기 base 파일과 DB 설정 `foldersync.base_id.notes`를 쓴다. 범위에서 빠진 레코드는 base에서도 빼고, 메모 폴더 설정을 비우면 데스크톱은 메모 base 파일을 지운다(`GitSyncOptions.Rounds`). 따라서 메모 폴더를 처음 지정하거나, 바꾸거나, 비우거나, 다시 지정하는 것은 모두 메모의 첫 동기화(합집합)이며 폴더에 없는 메모를 "지움"으로 보지 않는다.
+- **위험한 라운드는 묻는다** (`FolderSyncOptions.AskBeforeRisk`, 데스크톱은 켬): 위의 DB 불일치이거나, 한쪽에서 지우는 레코드가 10개 이상이면서 전체의 4분의 1 이상이면 아무것도 바꾸지 않고 `GitException.NeedsConfirmation`으로 멈춘다. 사용자가 동의하면 `Confirmed`로 다시 돌린다. 메모 폴더를 따로 두면 폴더마다 따로 세고 따로 묻는다.
 - 병합 중에 사용자가 고친 레코드는 이번 반영에서 빼고 다음 동기화로 미룬다(base도 옛 값 유지).
 - 받은 내용으로 덮어쓰기 전, 바뀌는 할 일·일정·메모의 옛 내용은 기록(history)에 남는다. 이 기기에 반영하기 전 DB를 백업한다(최근 10개).
 

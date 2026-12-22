@@ -5,8 +5,8 @@ using DeskCal.Sync;
 
 namespace DeskCal.App;
 
-/// <summary>The Git sync settings as the settings window shows them.</summary>
-internal sealed record GitSyncConfig(string Url, string Folder, int IntervalMinutes);
+/// <summary>The Git sync settings as the settings window shows them. <paramref name="NotesFolder"/> is the repository folder notes are shared through; empty = the calendar's.</summary>
+internal sealed record GitSyncConfig(string Url, string Folder, string NotesFolder, int IntervalMinutes);
 
 /// <summary>What the settings window needs for the "동기화" tab.</summary>
 internal sealed record GitSyncHost(
@@ -44,7 +44,7 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
     /// <summary>Live status while <see cref="Running"/> is true (including automatic Git installation progress).</summary>
     public string? ProgressStatus { get; private set; }
 
-    /// <summary>Raised on the UI thread after every run: the report, or the error that stopped it.</summary>
+    /// <summary>Raised on the UI thread after every run: the report, or the error that stopped it (with the report of the calendar folder when only the notes folder failed).</summary>
     public event Action<GitSyncReport?, string?>? Finished;
 
     /// <summary>Raised on the UI thread whenever Running, ProgressStatus, or LastResult changes.</summary>
@@ -54,11 +54,13 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
     {
         get => new(settings.GetString(P + "url") ?? "",
                    settings.GetString(P + "folder") is { Length: > 0 } f ? f : GitSyncOptions.DefaultFolder,
+                   settings.GetString(P + "notes_folder") ?? "",
                    settings.GetInt(P + "interval_min", DefaultInterval));
         set
         {
             settings.SetString(P + "url", value.Url.Trim());
             settings.SetString(P + "folder", value.Folder.Trim());
+            settings.SetString(P + "notes_folder", value.NotesFolder.Trim());
             settings.SetInt(P + "interval_min", Math.Max(0, value.IntervalMinutes));
         }
     }
@@ -117,13 +119,18 @@ internal sealed class GitSyncCoordinator(DeskCalDb db, IClock clock, SettingsSto
                 return await engine.RunAsync(options, cts.Token).ConfigureAwait(false);
             });
 
-            try { report = await Round(options); }
-            catch (GitException ex) when (ex.NeedsConfirmation && userInitiated && Confirm is not null)
+            foreach (var round in options.Rounds(cfg.NotesFolder))
             {
-                AppLog.Write("git sync: 확인 요청 - " + ex.Message);
-                if (!Confirm(ex.Message)) throw;
-                AppLog.Write("git sync: 사용자가 계속하기를 선택했습니다.");
-                report = await Round(options with { Confirmed = true });
+                GitSyncReport done;
+                try { done = await Round(round); }
+                catch (GitException ex) when (ex.NeedsConfirmation && userInitiated && Confirm is not null)
+                {
+                    AppLog.Write("git sync: 확인 요청 - " + ex.Message);
+                    if (!Confirm(ex.Message)) throw;
+                    AppLog.Write("git sync: 사용자가 계속하기를 선택했습니다.");
+                    done = await Round(round with { Confirmed = true });      // the answer is for this folder only
+                }
+                report = report?.Plus(done) ?? done;
             }
         }
         catch (GitException ex)
