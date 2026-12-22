@@ -173,6 +173,20 @@
                        Foreground="#FFFFC857" FontSize="13" Background="#AA000000" Padding="8,2"
                        Text="위치/크기 조정: 드래그로 이동 · 테두리/모서리로 크기 조정 · 트레이에서 해제"/>
 
+            <!-- All lines of one day, opened by "+N" in its cell: a click-away scrim plus the list. Colours, position and size are set in code. -->
+            <Grid x:Name="DayListLayer" Grid.RowSpan="3" Visibility="Collapsed">
+                <Border Background="#01000000" MouseLeftButtonDown="DayListScrim_Down"/>
+                <Border x:Name="DayListPanel" HorizontalAlignment="Left" VerticalAlignment="Top" BorderThickness="1.5" CornerRadius="8" Padding="5,8,5,8"
+                        MouseLeftButtonDown="DayListPanel_Down">
+                    <DockPanel>
+                        <TextBlock x:Name="DayListTitle" DockPanel.Dock="Top" FontWeight="SemiBold" Margin="7,0,7,4" TextTrimming="CharacterEllipsis"/>
+                        <ScrollViewer x:Name="DayListScroller" VerticalScrollBarVisibility="Auto" Focusable="False">
+                            <StackPanel x:Name="DayListLines"/>
+                        </ScrollViewer>
+                    </DockPanel>
+                </Border>
+            </Grid>
+
             <!-- Day editor: a click-away scrim plus the panel itself. Position/size are set in code. -->
             <Grid x:Name="EditorLayer" Grid.RowSpan="3" Visibility="Collapsed">
                 <Grid.Resources>

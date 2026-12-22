@@ -434,7 +434,7 @@ public partial class MainWindow : Window
     private System.Windows.Threading.DispatcherTimer? _dragPassTimer;
 
     private bool IconHolesWanted =>
-        IsVisible && _attached && !_editMode && !DesktopHost.IsFloating(this) && _editingDay is null && !IsChatPromptActive() && !IsDragging && _busy == 0;
+        IsVisible && _attached && !_editMode && !DesktopHost.IsFloating(this) && _editingDay is null && _listDay is null && !IsChatPromptActive() && !IsDragging && _busy == 0;
 
     /// <summary>Re-read the desktop icon positions and cut the board's holes to match (cheap when nothing moved).</summary>
     internal void UpdateIconHoles()
@@ -521,6 +521,7 @@ public partial class MainWindow : Window
         CancelDrag();
         if (_editMode) SetEditMode(false);
         CloseChatPromptBox();
+        CloseDayList();
         Notes.CloseNote();
         if (_editingDay is not null) CommitEditor();
         _peekBehind = null;
@@ -579,6 +580,7 @@ public partial class MainWindow : Window
         base.OnDeactivated(e);
         Notes.CloseNote();
         if (_busy > 0) return;                         // an option popup or dialog of the editor has the focus
+        CloseDayList();
         CancelDrag();
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();   // never lose typed text when focus moves away
@@ -593,6 +595,7 @@ public partial class MainWindow : Window
         if (on) CloseChatPromptBox();
         if (on && _editingDay is not null) CommitEditor();
         _editMode = on;
+        CloseDayList();
         Notes.CloseNote();
         Notes.IsHitTestVisible = !on;      // the whole window is a handle for moving now
         if (on)
@@ -676,6 +679,7 @@ public partial class MainWindow : Window
         base.OnPreviewKeyDown(e);
         if (IsDragging && e.Key == Key.Escape) { e.Handled = true; CancelDrag(); }
         else if (Notes.OpenNoteId is not null && e.Key == Key.Escape) { e.Handled = true; Notes.CloseNote(); }
+        else if (_listDay is not null && _editingDay is null && e.Key == Key.Escape) { e.Handled = true; CloseDayList(); }
     }
 
     protected override void OnMouseWheel(MouseWheelEventArgs e)
@@ -984,6 +988,7 @@ public partial class MainWindow : Window
         if (_items is null || _editMode || !Guard()) return;
         CancelDrag();
         CloseChatPromptBox();
+        CloseDayList();
         if (_editingDay is not null) CommitEditor();
         _editingDay = date;
         ClearIconHoles();      // an icon hole must not cut through the editor
@@ -1495,9 +1500,9 @@ public partial class MainWindow : Window
         _renderedToday = today;
         ExtendRepeats();
         var grid = BoardLayout.Build(_anchor, _renderedToday, s);
-        var byDay = _contentHidden ? [] : LoadItems(grid);
+        var byDay = _dayItems = _contentHidden ? [] : LoadItems(grid);
         _countdownLabels = _contentHidden || _countdowns is null ? [] : CountdownLabels();
-        var eventsByDay = _contentHidden ? [] : LoadEvents(grid);
+        var eventsByDay = _dayEvents = _contentHidden ? [] : LoadEvents(grid);
         _itemsWithReminder = _contentHidden ? [] : LoadItemReminderIds();
         _eventsWithReminder = _contentHidden ? [] : LoadEventReminderIds();
         _eventTags = _contentHidden || _tags is null ? [] : _tags.GetAllEntityTags(EntityNames.Event);
@@ -1602,6 +1607,96 @@ public partial class MainWindow : Window
 
         RenderCountdownBar(text, font, headerSize + 1);
         UpdateNotePanel();
+        FillDayList();
+    }
+
+    // ---- all lines of one day ------------------------------------------------------
+
+    private DateOnly? _listDay;
+    private Dictionary<DateOnly, List<Item>> _dayItems = [];
+    private Dictionary<DateOnly, List<EventOccurrence>> _dayEvents = [];
+
+    /// <summary>Show every line of a day over its cell, for the days that have more than fits. The lines work like the ones in the cells.</summary>
+    internal void ShowDayList(DateOnly day)
+    {
+        if (_editMode || _editingDay is not null || !Guard()) return;
+        CancelDrag();
+        CloseChatPromptBox();
+        _listDay = day;
+        ClearIconHoles();      // an icon hole must not cut through the list
+        Activate();
+        FillDayList();
+    }
+
+    internal void CloseDayList()
+    {
+        if (_listDay is null) return;
+        _listDay = null;
+        DayListLines.Children.Clear();
+        DayListLayer.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>Fill the open list, again after every change; close it when its day is no longer shown or the content is locked.</summary>
+    private void FillDayList()
+    {
+        if (_listDay is not { } day) return;
+        if (_contentHidden || !_cells.TryGetValue(day, out var cell)) { CloseDayList(); return; }
+        var (items, events) = (_dayItems.GetValueOrDefault(day) ?? [], _dayEvents.GetValueOrDefault(day) ?? []);
+        DayListLines.Children.Clear();
+        foreach (var line in DayLines(day, items, events)) DayListLines.Children.Add(line);
+
+        DayListPanel.Background = UiColors.Frozen(_palette.Text.Over(_palette.Panel, 0.06), 0xFA);
+        DayListPanel.BorderBrush = UiColors.Frozen(_palette.TodayLine);
+        DayListTitle.Foreground = UiColors.Frozen(_palette.Text);
+        DayListTitle.FontFamily = new FontFamily(_settings.FontFamily);
+        DayListTitle.FontSize = NotePanel.TitleSize(_settings.FontSize);
+        DayListTitle.Text = $"{day.ToString("M", CultureInfo.CurrentCulture)} {CultureInfo.CurrentCulture.DateTimeFormat.GetDayName(day.DayOfWeek)} · {DayListLines.Children.Count}개";
+        DayListPanel.ContextMenu = BuildCellMenu(day);
+        DayListLayer.Visibility = Visibility.Visible;
+
+        Root.UpdateLayout();
+        double rw = Root.ActualWidth, rh = Root.ActualHeight;
+        var at = cell.TransformToAncestor(Root).Transform(new Point());
+        DayListPanel.Width = Math.Min(Math.Max(cell.ActualWidth, 260), Math.Max(150, rw - 8));
+        DayListPanel.MaxHeight = Math.Max(120, rh - 8);
+        DayListPanel.Measure(new System.Windows.Size(DayListPanel.Width, DayListPanel.MaxHeight));
+        DayListPanel.Margin = new Thickness(
+            Math.Clamp(at.X, 4, Math.Max(4, rw - DayListPanel.Width - 4)),
+            Math.Clamp(at.Y, 4, Math.Max(4, rh - DayListPanel.DesiredSize.Height - 4)), 0, 0);
+    }
+
+    /// <summary>Dev aid: per day the lines it has, the ones left out, and whether every line shown lies whole inside its cell.</summary>
+    internal Dictionary<DateOnly, (int Lines, int Hidden, bool Whole, IReadOnlyList<string> Texts)> DevCells()
+    {
+        var result = new Dictionary<DateOnly, (int, int, bool, IReadOnlyList<string>)>();
+        foreach (var (day, border) in _cells)
+        {
+            if (border.Child is not CellPanel panel) continue;
+            var lines = panel.Children.OfType<Border>().ToList();
+            var shown = lines.Where(l => l.Visibility == Visibility.Visible).ToList();
+            result[day] = (lines.Count, panel.Hidden,
+                shown.Count + panel.Hidden == lines.Count && shown.All(l => l.TranslatePoint(new Point(0, l.ActualHeight), border).Y <= border.ActualHeight + 0.5),
+                shown.Select(LineText).ToList());
+        }
+        return result;
+    }
+
+    internal IReadOnlyList<string>? DevDayList() => _listDay is null ? null : DayListLines.Children.OfType<DependencyObject>().Select(LineText).ToList();
+
+    private static string LineText(DependencyObject line) =>
+        line is TextBlock t ? new TextRange(t.ContentStart, t.ContentEnd).Text
+        : string.Concat(Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(line)).Select(i => LineText(VisualTreeHelper.GetChild(line, i))));
+
+    private void DayListScrim_Down(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (e.ClickCount == 1) CloseDayList();      // not on the second half of a double-click on "+N"
+    }
+
+    private void DayListPanel_Down(object sender, MouseButtonEventArgs e)
+    {
+        e.Handled = true;
+        if (e.ClickCount == 2 && _listDay is { } day) { UndoFirstClick(); OpenEditor(day); }
     }
 
     /// <summary>Work out the colours for the current settings and hand them to the header (its brushes are resources of the window).</summary>
@@ -1789,38 +1884,27 @@ public partial class MainWindow : Window
             };
         }
 
-        var stack = new StackPanel { Opacity = cell.InAnchorMonth ? 1.0 : 0.42 };
-        stack.Children.Add(dense ? head : MakeHead(number, head, info, s, font, size));
-
-        var shown = s.ShowCompleted ? items : items.Where(i => !i.Done).ToList();
-        if (s.MoveDoneToBottom) shown = shown.OrderBy(i => i.Done).ToList();   // stable: keeps the written order inside each group
+        Panel content;
         if (dense)
         {
-            if (shown.Count > 0 || events.Count > 0)
-                stack.Children.Add(new TextBlock { Text = "•", Foreground = text, FontSize = size, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -2, 0, 0) });
+            content = new StackPanel { Children = { head } };
+            if (events.Count > 0 || items.Any(i => s.ShowCompleted || !i.Done))
+                content.Children.Add(new TextBlock { Text = "•", Foreground = text, FontSize = size, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -2, 0, 0) });
         }
         else
         {
             double itemSize = NotePanel.TitleSize(size);
-            foreach (var occ in events)
+            var more = new TextBlock
             {
-                bool matches = MatchesTopicFilter(_eventTags.GetValueOrDefault(occ.Event.Id));
-                if (!matches && !_filterDimMode) continue;
-                var el = MakeEventLine(occ, cell.Date, text, font, itemSize);
-                if (!matches) el.Opacity = 0.25;
-                stack.Children.Add(el);
-            }
-            int n = 0;
-            foreach (var item in shown)
-            {
-                bool matches = MatchesTopicFilter(_itemTags.GetValueOrDefault(item.Id));
-                if (!matches && !_filterDimMode) continue;
-                var el = MakeLine(item, ++n, s, text, font, itemSize, cell.Date);
-                if (!matches) el.Opacity = 0.25;
-                stack.Children.Add(el);
-            }
+                Foreground = UiColors.Frozen(_palette.Link), FontFamily = font, FontSize = itemSize, FontWeight = FontWeights.Bold, Padding = new Thickness(CellInset, s.LineGap, CellInset, 0),
+                Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "그날 전체 보기",
+            };
+            more.MouseLeftButtonDown += (_, e) => { if (_editMode) return; e.Handled = true; ShowDayList(cell.Date); };
+            content = new CellPanel(MakeHead(number, head, info, s, font, size), DayLines(cell.Date, items, events), more,
+                Math.Round(Math.Max(1.3, font.LineSpacing) * itemSize) + s.LineGap);
         }
-        border.Child = stack;
+        content.Opacity = cell.InAnchorMonth ? 1.0 : 0.42;
+        border.Child = content;
 
         var tip = new List<string>();
         if (info?.Lunar is { } lunar) tip.Add($"음력 {lunar.ToShortString()}");
@@ -1853,6 +1937,29 @@ public partial class MainWindow : Window
         return border;
     }
 
+
+    /// <summary>The events and to-dos of a day, in the order they are shown, without those the topic filter hides.</summary>
+    private List<FrameworkElement> DayLines(DateOnly day, List<Item> items, List<EventOccurrence> events)
+    {
+        var s = _settings;
+        var (text, font, size) = (UiColors.Frozen(_palette.Text), new FontFamily(s.FontFamily), NotePanel.TitleSize(s.FontSize));
+        var lines = new List<FrameworkElement>();
+        void Add(List<Tag>? tags, Func<FrameworkElement> make)
+        {
+            bool matches = MatchesTopicFilter(tags);
+            if (!matches && !_filterDimMode) return;
+            var line = make();
+            if (!matches) line.Opacity = 0.25;
+            lines.Add(line);
+        }
+
+        foreach (var occ in events) Add(_eventTags.GetValueOrDefault(occ.Event.Id), () => MakeEventLine(occ, day, text, font, size));
+        var shown = s.ShowCompleted ? items : items.Where(i => !i.Done).ToList();
+        if (s.MoveDoneToBottom) shown = shown.OrderBy(i => i.Done).ToList();   // stable: keeps the written order inside each group
+        int n = 0;
+        foreach (var item in shown) Add(_itemTags.GetValueOrDefault(item.Id), () => MakeLine(item, ++n, s, text, font, size, day));
+        return lines;
+    }
 
     /// <summary>How far the day numbers are from the edge of their cell.</summary>
     private const double CellInset = 7;
@@ -1889,7 +1996,7 @@ public partial class MainWindow : Window
     private bool IsMaskedPrivate(List<Tag>? tags) =>
         _hidePrivateTags && tags is not null && tags.Any(t => t.IsPrivate);
 
-    private UIElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size)
+    private FrameworkElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size)
     {
         if (occ.Event.Done) text = UiColors.Frozen(_palette.Muted);
         var tags = _eventTags.TryGetValue(occ.Event.Id, out var tl) ? tl : null;
@@ -2086,7 +2193,7 @@ public partial class MainWindow : Window
         RemindersChanged?.Invoke();
     }
 
-    private UIElement MakeLine(Item item, int number, BoardSettings s, WpfBrush defaultText, FontFamily font, double size, DateOnly date)
+    private FrameworkElement MakeLine(Item item, int number, BoardSettings s, WpfBrush defaultText, FontFamily font, double size, DateOnly date)
     {
         var row = new Grid();
         var line = new Border
@@ -2307,6 +2414,7 @@ public partial class MainWindow : Window
         ClearIconHoles();
         _drag.Active = true;
         DimDragSources(true);
+        CloseDayList();      // the day to drop on may be under it
 
         var font = new FontFamily(_settings.FontFamily);
         DragGhostTitle.FontFamily = font;

@@ -57,7 +57,7 @@ public sealed record BoardSettings
     public BulletStyle Bullet { get; init; } = BulletStyle.Dot;
     public bool ShowCompleted { get; init; } = true;
     /// <summary>Show finished items after the unfinished ones of the same day.</summary>
-    public bool MoveDoneToBottom { get; init; }
+    public bool MoveDoneToBottom { get; init; } = true;
     /// <summary>Draw the bell next to items that have a reminder.</summary>
     public bool ShowReminderMark { get; init; } = true;
     /// <summary>How topic tags appear inside calendar cells.</summary>

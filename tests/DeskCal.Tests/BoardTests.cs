@@ -332,7 +332,7 @@ public class BoardSettingsStoreTests
             ShowWeekNumbers = true, WeekRule = WeekNumberRule.FirstDayOfYear, OffDaysMask = 1 << (int)DayOfWeek.Sunday,
             ShowOffDays = false, FontFamily = "맑은 고딕", FontSize = 17.5, TextColor = "#EEEEEE", OffDayColor = "#FF0000",
             BackgroundColor = "#223344", BackgroundOpacity = 0.35, NoteOpacity = 0.45, Shadow = false, CellGap = 5,
-            TermColor = "#33CC99", MoveDoneToBottom = true, ShowReminderMark = false, LineGap = 4, PastWeeks = 2,
+            TermColor = "#33CC99", MoveDoneToBottom = false, ShowReminderMark = false, LineGap = 4, PastWeeks = 2,
         };
         store.Save(custom);
         Assert.Equal(custom, store.Load());

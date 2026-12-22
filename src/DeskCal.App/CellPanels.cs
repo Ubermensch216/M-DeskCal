@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using DeskCal.Core;
 
 namespace DeskCal.App;
 
@@ -15,6 +16,14 @@ internal sealed class CellHead : Panel
     private readonly FrameworkElement _mark;
     private readonly TextBlock? _name, _lunar;
 
+    /// <summary>The width taken by something else at the right end, in the place of the lunar date.</summary>
+    internal double Taken
+    {
+        get => _taken;
+        set { if (_taken != value) { _taken = value; InvalidateMeasure(); } }
+    }
+    private double _taken;
+
     /// <param name="mark">What shows the number: the text itself, or the pill around it on today.</param>
     public CellHead(TextBlock number, FrameworkElement mark, TextBlock? name, TextBlock? lunar)
     {
@@ -25,17 +34,18 @@ internal sealed class CellHead : Panel
     protected override Size MeasureOverride(Size available)
     {
         _mark.Measure(available);
-        double left = available.Width - _mark.DesiredSize.Width - Right;
+        double left = available.Width - _mark.DesiredSize.Width - Math.Max(Right, _taken);
         double name = 0;
         if (_name is not null)
         {
             _name.Measure(new Size(Math.Max(0, left - Gap), available.Height));
             name = _name.DesiredSize.Width + Gap;
+            _name.Visibility = left - Gap >= 1.5 * _name.FontSize ? Visibility.Visible : Visibility.Hidden;      // not just "…"
         }
         if (_lunar is not null)
         {
             _lunar.Measure(new Size(double.PositiveInfinity, available.Height));
-            _lunar.Visibility = _lunar.DesiredSize.Width + Gap <= left - name ? Visibility.Visible : Visibility.Hidden;
+            _lunar.Visibility = _taken == 0 && _lunar.DesiredSize.Width + Gap <= left - name ? Visibility.Visible : Visibility.Hidden;
         }
         return new Size(0, _mark.DesiredSize.Height);
     }
@@ -50,5 +60,61 @@ internal sealed class CellHead : Panel
 
         void Put(TextBlock t, double x) =>
             t.Arrange(new Rect(Math.Max(0, x), numberTop + _number.BaselineOffset - t.BaselineOffset, t.DesiredSize.Width, t.DesiredSize.Height));
+    }
+}
+
+/// <summary>
+/// A day cell: its first line, then as many of the day's lines as fit whole. What is left out is counted on the last line ("+3개 더"), or beside
+/// the day number when there is no room for even one line. Counted while laying out, so it is right for any window size, scale and font.
+/// </summary>
+internal sealed class CellPanel : Panel
+{
+    private readonly CellHead _head;
+    private readonly IReadOnlyList<FrameworkElement> _lines;
+    private readonly TextBlock _more;
+    private readonly double _lineHeight;
+
+    public CellPanel(CellHead head, IReadOnlyList<FrameworkElement> lines, TextBlock more, double lineHeight)
+    {
+        (_head, _lines, _more, _lineHeight) = (head, lines, more, lineHeight);
+        Children.Add(head);
+        foreach (var l in lines) Children.Add(l);
+        Children.Add(more);
+    }
+
+    /// <summary>The number of lines left out.</summary>
+    internal int Hidden { get; private set; }
+
+    private int _capacity, _shown;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        _capacity = WeekFit.Capacity(available.Height - _head.Height, _lineHeight);
+        (_shown, Hidden) = WeekFit.Fit(_lines.Count, _capacity);
+
+        // Hidden, not Collapsed: changing to that while measuring would start another measure
+        for (int i = 0; i < _lines.Count; i++) _lines[i].Visibility = i < _shown ? Visibility.Visible : Visibility.Hidden;
+        _more.Visibility = Hidden > 0 ? Visibility.Visible : Visibility.Hidden;
+        var line = new Size(available.Width, _lineHeight);
+        if (Hidden > 0)
+        {
+            _more.Text = _capacity > 0 ? $"+{Hidden}개 더" : $"+{Hidden}";
+            _more.Measure(line);
+        }
+        _head.Taken = Hidden > 0 && _capacity == 0 ? _more.DesiredSize.Width : 0;
+        _head.Measure(available);
+        for (int i = 0; i < _shown; i++) _lines[i].Measure(line);
+        return new Size(0, Math.Min(available.Height, _head.Height + (_shown + (Hidden > 0 && _capacity > 0 ? 1 : 0)) * _lineHeight));
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        _head.Arrange(new Rect(0, 0, size.Width, _head.Height));
+        for (int i = 0; i < _shown; i++) _lines[i].Arrange(new Rect(0, _head.Height + i * _lineHeight, size.Width, _lineHeight));
+        if (Hidden > 0)
+            _more.Arrange(_capacity > 0
+                ? new Rect(0, _head.Height + _shown * _lineHeight, size.Width, _lineHeight)
+                : new Rect(Math.Max(0, size.Width - _more.DesiredSize.Width), 0, Math.Min(size.Width, _more.DesiredSize.Width), _head.Height));
+        return size;
     }
 }
