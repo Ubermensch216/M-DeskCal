@@ -17,6 +17,28 @@ public sealed record GitSyncOptions(string RepoUrl, string Folder, string WorkDi
     public bool AskBeforeRisk { get; init; }
     /// <inheritdoc cref="FolderSyncOptions.Confirmed"/>
     public bool Confirmed { get; init; }
+    /// <inheritdoc cref="FolderSyncOptions.Scope"/>
+    public FolderSyncScope Scope { get; init; }
+
+    private string NotesBaseFile => Path.ChangeExtension(BaseFile, null) + "-notes.json";
+
+    /// <summary>
+    /// The rounds of one sync, to run in this order and stop at the first failure: just this one, or - with a
+    /// <paramref name="notesFolder"/> - the calendar without its notes and then the notes with a checkout and agreed state of their own.
+    /// </summary>
+    public IReadOnlyList<GitSyncOptions> Rounds(string notesFolder)
+    {
+        if (notesFolder.Length == 0)
+        {
+            // Notes are back in the calendar folder: should they move out again later, that is a first sync, not a continuation.
+            if (File.Exists(NotesBaseFile)) File.Delete(NotesBaseFile);
+            return [this];
+        }
+        if (!CalendarFolderLayout.IsSeparateNotesFolder(notesFolder, Folder))
+            throw new GitException("메모 폴더는 일정 폴더와 다른 이름이어야 하고, / \\ : * ? \" < > | 를 쓸 수 없으며 . 으로 시작할 수 없습니다.");
+        return [this with { Scope = FolderSyncScope.WithoutNotes },
+                this with { Scope = FolderSyncScope.NotesOnly, Folder = notesFolder, WorkDir = WorkDir + "-notes", BaseFile = NotesBaseFile }];
+    }
 }
 
 /// <summary>
@@ -71,7 +93,7 @@ public sealed class GitCalendarSync(DeskCalDb db, CalendarSnapshot snapshot, Git
         CleanStaleLocks(o.WorkDir);
         await EnsureCloneAsync(o, ct).ConfigureAwait(false);
         var options = new FolderSyncOptions(o.RepoUrl, o.Folder, o.BaseFile, o.BackupDir, Environment.MachineName)
-            { AskBeforeRisk = o.AskBeforeRisk, Confirmed = o.Confirmed };
+            { AskBeforeRisk = o.AskBeforeRisk, Confirmed = o.Confirmed, Scope = o.Scope };
         return await new CalendarFolderSync(db, snapshot).RunAsync(new WorkTree(this, o), options, ct).ConfigureAwait(false);
     }
 
