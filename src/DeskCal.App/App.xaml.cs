@@ -419,7 +419,7 @@ public partial class App : System.Windows.Application
     private void OpenNotes()
     {
         if (!EnsureUnlocked()) return;
-        NotesWindow.ShowOrActivate(_noteRepo!, _historyRepo!, new NotesSyncHost(
+        NotesWindow.ShowOrActivate(_noteRepo!, _historyRepo!, new NoteFolders(_settingsStore!, _noteRepo!), new NotesSyncHost(
             GitSyncFromNotes,
             () => OpenSettings(SettingsWindow.SyncTabIndex),
             () => _gitSync?.Running ?? false));

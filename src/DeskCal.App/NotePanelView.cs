@@ -19,8 +19,8 @@ namespace DeskCal.App;
 /// </summary>
 internal sealed class NotePanelView : Border
 {
-    /// <summary>Width in device-independent pixels, and the narrowest it may get when there is little room beside the calendar.</summary>
-    public const double FullWidth = 120, NarrowestWidth = 88;
+    /// <summary>Width in device-independent pixels (notes 204 wide at the default cell gap), and the narrowest it may get when there is little room beside the calendar.</summary>
+    public const double FullWidth = 222, NarrowestWidth = 88;
 
     /// <summary>Shared with the calendar's weekday row, so the notes start level with the first week.</summary>
     public const string WeekdayRow = "Weekdays";
@@ -242,6 +242,9 @@ internal sealed class NotePanelView : Border
 
     /// <summary>Dev aid: the notes' heights as laid out.</summary>
     internal IReadOnlyList<double> DevHeights => [.. _stack.Children.OfType<Border>().Select(b => b.ActualHeight)];
+
+    /// <summary>Dev aid: how wide the notes are laid out.</summary>
+    internal double DevNoteWidth => _stack.Children.OfType<Border>().First().ActualWidth;
 
     /// <summary>Dev aid: click the memo at this position through its real handler.</summary>
     internal void DevClick(int index) =>

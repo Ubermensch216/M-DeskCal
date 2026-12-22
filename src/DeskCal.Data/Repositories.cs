@@ -729,6 +729,34 @@ public sealed class NoteRepository(DeskCalDb db, IClock clock) : RepoBase(db, cl
     /// <summary>Put the note in a folder (null or blank = none). False, and no new edit time, when it already is there or the note is gone.</summary>
     public bool SetFolder(string id, string? folder) => SetIfChanged("folder", id, string.IsNullOrWhiteSpace(folder) ? null : folder.Trim());
 
+    /// <summary>Put these notes in a folder (null or blank = none), all or none of them. Notes already there or deleted stay as they are.</summary>
+    /// <returns>The ids that moved.</returns>
+    public IReadOnlyList<string> SetFolder(IReadOnlyCollection<string> ids, string? folder) =>
+        UpdateAll(ids, "folder=$v", "deleted=0 AND folder IS NOT $v", string.IsNullOrWhiteSpace(folder) ? null : folder.Trim());
+
+    /// <summary>Soft-delete these notes, all or none of them.</summary>
+    /// <returns>The ids that were not deleted before: what <see cref="Undelete(IReadOnlyCollection{string})"/> has to bring back.</returns>
+    public IReadOnlyList<string> SoftDelete(IReadOnlyCollection<string> ids) => UpdateAll(ids, "deleted=1", "deleted=0");
+
+    /// <summary>Bring these deleted notes back, all or none of them.</summary>
+    /// <returns>The ids that came back.</returns>
+    public IReadOnlyList<string> Undelete(IReadOnlyCollection<string> ids) => UpdateAll(ids, "deleted=0", "deleted=1");
+
+    private List<string> UpdateAll(IReadOnlyCollection<string> ids, string set, string where, object? value = null)
+    {
+        using var c = Db.Open();
+        using var tx = c.BeginTransaction();
+        long now = Clock.NowMs;
+        var changed = new List<string>();
+        foreach (string id in ids)
+        {
+            using var cmd = Cmd(c, $"UPDATE notes SET {set}, updated_at=$u WHERE id=$i AND {where}", tx, ("$v", value), ("$u", now), ("$i", id));
+            if (cmd.ExecuteNonQuery() > 0) changed.Add(id);
+        }
+        tx.Commit();
+        return changed;
+    }
+
     /// <summary>Pin or unpin the note. False, and no new edit time, when nothing changes or the note is gone.</summary>
     public bool SetPinned(string id, bool pinned) => SetIfChanged("pinned", id, pinned ? 1 : 0);
 

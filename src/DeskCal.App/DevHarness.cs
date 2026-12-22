@@ -286,13 +286,32 @@ internal static class DevHarness
         var n1 = notes.Add("장보기", "우유\n빵\n달걀"); notes.SetColor(n1.Id, "#FFE066"); notes.SetPinned(n1.Id, true);
         notes.Update(n1.Id, "장보기", "우유\n빵\n달걀\n치즈");
         var n2 = notes.Add("회의 메모", "안건 1. 일정 점검\n안건 2. 예산");
-        NotesWindow.Snapshot(notes, history, Path.Combine(dir, "m9-notes.png"));
+        var folders = new NoteFolders(settings, notes);
+        NotesWindow.Snapshot(notes, history, folders, Path.Combine(dir, "m9-notes.png"));
         Check("notes written and rendered", File.Exists(Path.Combine(dir, "m9-notes.png")) && notes.List().Count == 2 && history.List(EntityNames.Note, n1.Id).Count == 1);
 
         string editDb = Path.Combine(dir, $"m9-notes-edit-{Guid.NewGuid():N}.db");      // its own notes, away from the counts above
         var scratch = new DeskCalDb(editDb); scratch.Migrate();
-        foreach (var (name, ok, detail) in NotesWindow.EditCheck(new NoteRepository(scratch, new SystemClock()), new HistoryRepository(scratch, new SystemClock())))
-            Check("notes: " + name, ok, detail);
+        var (scratchNotes, scratchHistory) = (new NoteRepository(scratch, new SystemClock()), new HistoryRepository(scratch, new SystemClock()));
+        var scratchFolders = new NoteFolders(new SettingsStore(scratch), scratchNotes);
+        foreach (var (name, ok, detail) in NotesWindow.EditCheck(scratchNotes, scratchHistory, scratchFolders))
+            Check("notes: " + name, ok, detail.ReplaceLineEndings(" "));
+
+        // the window with folders, long titles and several selected notes, also at its smallest
+        scratchFolders.Add("업무"); scratchFolders.Add("빈 폴더");
+        foreach (var (title, text, folder, pin) in new[]
+        {
+            ("장보기", "우유, 빵, 달걀", null, true), ("아주 긴 제목은 목록에서 줄임표로 잘리고 핀은 그대로 보인다", "내용도 길면 한 줄에서 잘리고 가로 스크롤은 생기지 않는다", "업무", true),
+            ("회의 안건", "일정 점검", "업무", false), ("읽을 책", "소설 두 권", "폰에서 만든 폴더", false),
+        })
+        {
+            var n = scratchNotes.Add(title, text);
+            scratchNotes.SetFolder(n.Id, folder); scratchNotes.SetPinned(n.Id, pin);
+        }
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, Path.Combine(dir, "notes-folders.png"), selected: 3);
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, Path.Combine(dir, "notes-folder-view.png"), folder: "업무");
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, Path.Combine(dir, "notes-small.png"), 564, 441);
+        NotesWindow.SnapshotNameDialog(Path.Combine(dir, "notes-folder-name.png"));
         NotePanelChecks(board, notes, dir, Check);
 
         // --- timetable: a week, widget + editor
@@ -375,6 +394,7 @@ internal static class DevHarness
         Shot("dark", plain);
         Shot("many", plain, count: 20);
         check("memo panel scrolls when the memos do not fit", board.Notes.Scroller.ScrollableHeight > 0, "");
+        check("memo panel notes are twice the 102 they were", board.Notes.DevNoteWidth == 204, $"{board.Notes.DevNoteWidth}");
         double one = NotePanel.NoteHeight(11, 1), two = NotePanel.NoteHeight(11, 2);
         check("memo panel notes are as high as their titles need", board.Notes.DevHeights.Take(4).SequenceEqual([one, one, two, one]), string.Join(",", board.Notes.DevHeights.Take(4)));
         Shot("dark-125", plain, scale: 1.25);
