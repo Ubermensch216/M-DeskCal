@@ -169,7 +169,7 @@ internal sealed class NotePanelView : Border
     {
         const int maxLines = 14;
         var lines = NoteText.Parse(n.Content);
-        var body = Body(n, lines.Take(maxLines), _settings.FontSize - 2);
+        var body = Body(n, lines.Take(maxLines));
         if (lines.Count > maxLines) body.Children.Add(new TextBlock { Text = "…", Foreground = Muted });
         body.MaxWidth = 300; body.MaxHeight = 380; body.ClipToBounds = true;
         return body;
@@ -186,7 +186,7 @@ internal sealed class NotePanelView : Border
             Child = new ScrollViewer
             {
                 MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false,
-                Padding = new Thickness(16, 13, 14, 15), Content = Body(n, NoteText.Parse(n.Content), _settings.FontSize),
+                Padding = new Thickness(16, 13, 14, 15), Content = Body(n, NoteText.Parse(n.Content)),
             },
         };
         // a popup's events go on to the note under it: a click inside must not fold it, nor the wheel move the panel
@@ -195,14 +195,14 @@ internal sealed class NotePanelView : Border
         return sheet;
     }
 
-    private StackPanel Body(Note n, IEnumerable<NoteLine> lines, double size)
+    private StackPanel Body(Note n, IEnumerable<NoteLine> lines)
     {
-        size = Math.Max(9, size);
+        double size = NotePanel.TitleSize(_settings.FontSize);      // the calendar's text, as on the closed note
         var body = new StackPanel();
         TextElement.SetFontFamily(body, new FontFamily(_settings.FontFamily));
         TextElement.SetFontSize(body, size);
         if (n.Title.Trim() is { Length: > 0 } title)
-            body.Children.Add(new TextBlock { Text = title, FontSize = size + 2, FontWeight = FontWeights.Bold, Foreground = Ink, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+            body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold, Foreground = Ink, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         if (string.IsNullOrWhiteSpace(n.Content)) return body;
         foreach (var line in lines)
         {
