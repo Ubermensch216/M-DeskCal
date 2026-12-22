@@ -231,5 +231,18 @@ internal static class Migrations
         ALTER TABLE countdowns ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
         ALTER TABLE item_series ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
         """,
+        // v13: a note's folder (NULL = none) and whether it is pinned. A v12 device that synced with a newer one kept these two as unknown
+        // fields in settings ("sync.extra.notes/<id>"); they must be taken over here, or the next sync would see them as removed on this
+        // device and upload the notes without them. Values of another type count as absent, exactly as CalendarSnapshot reads them. The
+        // kept text itself stays as it is: it may hold other unknown fields, and the ones known by now are ignored when a record is written.
+        """
+        ALTER TABLE notes ADD COLUMN folder TEXT;
+        ALTER TABLE notes ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0;
+        UPDATE notes SET
+            folder = (SELECT CASE WHEN json_type(value, '$.folder') = 'text' THEN NULLIF(json_extract(value, '$.folder'), '') END
+                      FROM settings WHERE key = 'sync.extra.notes/' || notes.id AND json_valid(value)),
+            pinned = COALESCE((SELECT json_type(value, '$.pinned') = 'true'
+                               FROM settings WHERE key = 'sync.extra.notes/' || notes.id AND json_valid(value)), 0);
+        """,
     ];
 }

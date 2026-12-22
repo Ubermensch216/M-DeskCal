@@ -24,6 +24,8 @@ public sealed class QuickSyncTests : IDisposable
         steps.Add(("이 날만 건너뛰기", () => _f.Events.AddException(ev.Id, new DateOnly(2026, 12, 9))));
         steps.Add(("메모 추가", () => note = _f.Notes.Add("메모", "내용")));
         steps.Add(("메모 색", () => { _f.Clock.Advance(); _f.Notes.SetColor(note.Id, "#FFE066"); }));
+        steps.Add(("메모 폴더", () => { _f.Clock.Advance(); _f.Notes.SetFolder(note.Id, "업무"); }));
+        steps.Add(("메모 고정", () => { _f.Clock.Advance(); _f.Notes.SetPinned(note.Id, true); }));
         steps.Add(("디데이 추가", () => cd = _f.Countdowns.Add("시험", "2027-01-01")));
         steps.Add(("디데이 수정", () => { _f.Clock.Advance(); _f.Countdowns.Upsert(cd with { ShowCard = true }); }));
         steps.Add(("디데이 삭제", () => _f.Countdowns.Delete(cd.Id)));

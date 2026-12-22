@@ -656,17 +656,18 @@ public sealed class CountdownRepository(DeskCalDb db, IClock clock) : RepoBase(d
 // ---------------------------------------------------------------------------------------------
 public sealed class NoteRepository(DeskCalDb db, IClock clock) : RepoBase(db, clock)
 {
-    private const string Cols = "id, title, content, color, status, created_at, updated_at, deleted";
+    private const string Cols = "id, title, content, color, status, created_at, updated_at, deleted, folder, pinned";
 
     private static Note Map(SqliteDataReader r) => new(
-        r.GetString(0), r.GetString(1), r.GetString(2), Str(r, 3), r.GetInt32(4), r.GetInt64(5), r.GetInt64(6), r.GetInt32(7) != 0);
+        r.GetString(0), r.GetString(1), r.GetString(2), Str(r, 3), r.GetInt32(4), r.GetInt64(5), r.GetInt64(6), r.GetInt32(7) != 0,
+        Str(r, 8), r.GetInt32(9) != 0);
 
     public Note Add(string title, string content, string? color = null)
     {
         long now = Clock.NowMs;
         var n = new Note(NewId(), title, content, color, 0, now, now);
         using var c = Db.Open();
-        using var cmd = Cmd(c, $"INSERT INTO notes({Cols}) VALUES($id,$t,$c,$col,0,$ca,$ua,0)", null,
+        using var cmd = Cmd(c, $"INSERT INTO notes({Cols}) VALUES($id,$t,$c,$col,0,$ca,$ua,0,NULL,0)", null,
             ("$id", n.Id), ("$t", title), ("$c", content), ("$col", color), ("$ca", now), ("$ua", now));
         cmd.ExecuteNonQuery();
         return n;
@@ -722,6 +723,20 @@ public sealed class NoteRepository(DeskCalDb db, IClock clock) : RepoBase(db, cl
     {
         using var c = Db.Open();
         using var cmd = Cmd(c, "UPDATE notes SET color=$col, updated_at=$u WHERE id=$i AND deleted=0", null, ("$col", color), ("$u", Clock.NowMs), ("$i", id));
+        return cmd.ExecuteNonQuery() > 0;
+    }
+
+    /// <summary>Put the note in a folder (null or blank = none). False, and no new edit time, when it already is there or the note is gone.</summary>
+    public bool SetFolder(string id, string? folder) => SetIfChanged("folder", id, string.IsNullOrWhiteSpace(folder) ? null : folder.Trim());
+
+    /// <summary>Pin or unpin the note. False, and no new edit time, when nothing changes or the note is gone.</summary>
+    public bool SetPinned(string id, bool pinned) => SetIfChanged("pinned", id, pinned ? 1 : 0);
+
+    private bool SetIfChanged(string column, string id, object? value)
+    {
+        using var c = Db.Open();
+        using var cmd = Cmd(c, $"UPDATE notes SET {column}=$v, updated_at=$u WHERE id=$i AND deleted=0 AND {column} IS NOT $v", null,
+            ("$v", value), ("$u", Clock.NowMs), ("$i", id));
         return cmd.ExecuteNonQuery() > 0;
     }
 

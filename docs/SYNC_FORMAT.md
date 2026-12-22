@@ -145,7 +145,9 @@ my_calendar_sync/
 | `color` | string \| null | null 가능 |
 | `status` | int | |
 | `createdAt` | long | |
-| `updatedAt` | long | **병합 시각** |
+| `updatedAt` | long | **병합 시각**. 색·폴더·고정을 바꿀 때도 움직인다 |
+| `folder` | string | 폴더 이름. 폴더가 없으면(null·`""`) **생략** |
+| `pinned` | bool | 고정(데스크톱에서는 "달력에 표시"). `false`면 **생략** |
 
 ### 4.5 `series/<id>.json` — 할 일의 반복 규칙
 
@@ -262,6 +264,8 @@ my_calendar_sync/
 
 **적용된 변경 (2026-12-02, DB 스키마 v12, 형식 v1 유지)**: `countdowns`·`series`·`timetable`에 `updatedAt` 추가. 기존 행은 0(모름)으로 시작하고 0이면 필드를 쓰지 않으므로, **업그레이드만으로는 저장소 파일이 바뀌지 않는다.** 옛 버전은 이 필드를 모르는 필드로 보존한다.
 
+**적용된 변경 (2026-12-22, DB 스키마 v13, 형식 v1 유지)**: `notes`에 `folder`·`pinned` 추가. 기본값이면 쓰지 않으므로 기존 파일은 바뀌지 않는다. v12 기기가 모르는 필드로 보관하던 값(`sync.extra.notes/<id>`)은 **v13 이행 단계에서 새 열로 옮긴다** — 옮기지 않으면 기기가 값을 지운 것으로 보여 두 필드가 빠진 파일을 올리게 된다. 앞으로 필드를 추가할 때도 같은 이행이 필요하다.
+
 ---
 
 ## 8. 정답 파일과 계약 테스트
@@ -269,6 +273,7 @@ my_calendar_sync/
 | 파일 | 내용 |
 |---|---|
 | `fixtures/sync-format-v1/my_calendar_sync/` | 모든 종류 + 까다로운 사례(파일 이름으로 못 쓰는 id, 새 버전 필드, 주제 기록, 따옴표·줄바꿈·탭, 이모지, 음력 반복, 종일 여러 날, 시간표 정렬) |
+| `fixtures/sync-format-v1/additional/` | 나중에 추가된 필드의 사례(메모 `folder`·`pinned`). 모바일 테스트가 `my_calendar_sync/`의 레코드 수를 세므로 따로 둔다 |
 | `fixtures/sync-format-v1/noncanonical/` | 손으로 쓴 변형(필드 순서·CRLF·`\u` 표기·중복·생략) → 읽으면 정답과 같아야 함 |
 
 계약 테스트(`SyncFormatContractTests`)가 확인하는 것:

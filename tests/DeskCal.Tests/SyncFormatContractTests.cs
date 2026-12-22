@@ -31,6 +31,9 @@ public sealed class SyncFormatContractTests : IDisposable
 
     private static string Folder => Path.Combine(FixtureRoot, CalendarFolderLayout.DefaultFolder);
 
+    /// <summary>Records with fields added later. Kept apart because the phone apps' tests load the golden folder and count its records.</summary>
+    private static string Additional => Path.Combine(FixtureRoot, "additional");
+
     /// <summary>Every file of the golden calendar folder as relative path → exact text (no BOM, no CR allowed).</summary>
     private static SortedDictionary<string, string> ReadFolder(string root)
     {
@@ -51,13 +54,14 @@ public sealed class SyncFormatContractTests : IDisposable
     public void Regenerate_golden_files_when_asked()
     {
         if (Environment.GetEnvironmentVariable("DESKCAL_REGEN_SYNC_FIXTURES") != "1") return;
-        foreach (var (rel, kind, text) in Records(Folder).ToList())
-        {
-            var doc = CalendarSnapshot.ParseRemote(kind, text);
-            string target = CalendarFolderLayout.PathFor(doc.Key);
-            CalendarSnapshot.WriteFileAtomic(Path.Combine(Folder, target), doc.Text);
-            if (target != rel) File.Delete(Path.Combine(Folder, rel));
-        }
+        foreach (var root in new[] { Folder, Additional })
+            foreach (var (rel, kind, text) in Records(root).ToList())
+            {
+                var doc = CalendarSnapshot.ParseRemote(kind, text);
+                string target = CalendarFolderLayout.PathFor(doc.Key);
+                CalendarSnapshot.WriteFileAtomic(Path.Combine(root, target), doc.Text);
+                if (target != rel) File.Delete(Path.Combine(root, rel));
+            }
         CalendarSnapshot.WriteFileAtomic(Path.Combine(Folder, CalendarFolderLayout.FormatFile), CalendarFolderLayout.FormatText);
         CalendarSnapshot.WriteFileAtomic(Path.Combine(Folder, CalendarFolderLayout.ReadmeFile), CalendarFolderLayout.ReadmeText);
     }
@@ -79,7 +83,7 @@ public sealed class SyncFormatContractTests : IDisposable
     public void Every_record_file_is_already_canonical_byte_for_byte()
     {
         int n = 0;
-        foreach (var (rel, kind, text) in Records(Folder))
+        foreach (var (rel, kind, text) in Records(Folder).Concat(Records(Additional)))
         {
             var doc = CalendarSnapshot.ParseRemote(kind, text);
             Assert.Equal(text, doc.Text);                                   // reading and writing back changes nothing
@@ -109,6 +113,7 @@ public sealed class SyncFormatContractTests : IDisposable
         Assert.Contains(records, r => r.Rel.StartsWith("items/x-", StringComparison.Ordinal));              // an id that is not a safe file name
         Assert.Contains(records, r => r.Text.Contains("\"futureFlag\": true", StringComparison.Ordinal));   // fields from a newer version
         Assert.Contains(records, r => r.Text.Contains("\"kind\": 1", StringComparison.Ordinal));            // a journal entry
+        Assert.Contains(Records(Additional), r => r.Text.Contains("\"folder\": ", StringComparison.Ordinal) && r.Text.Contains("\"pinned\": true", StringComparison.Ordinal));
         Assert.Contains(records, r => r.Text.Contains("\\n", StringComparison.Ordinal) && r.Text.Contains("\\\"", StringComparison.Ordinal));
     }
 
@@ -116,7 +121,7 @@ public sealed class SyncFormatContractTests : IDisposable
     public void Records_survive_a_trip_through_a_database_unchanged()
     {
         var snap = new CalendarSnapshot(_f.Db, _f.Clock, _f.TempFile("holidays.json"));
-        var docs = Records(Folder).Select(r => CalendarSnapshot.ParseRemote(r.Kind, r.Text)).ToList();
+        var docs = Records(Folder).Concat(Records(Additional)).Select(r => CalendarSnapshot.ParseRemote(r.Kind, r.Text)).ToList();
         var applied = snap.Apply(docs, [], new Dictionary<string, string>());
         Assert.Empty(applied.Skipped);
         Assert.Equal(docs.Count, applied.Done.Count);

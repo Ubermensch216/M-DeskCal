@@ -50,7 +50,7 @@ public sealed record Countdown(
 
 public sealed record Note(
     string Id, string Title, string Content, string? Color, int Status,
-    long CreatedAt, long UpdatedAt, bool Deleted = false);
+    long CreatedAt, long UpdatedAt, bool Deleted = false, string? Folder = null, bool Pinned = false);
 
 /// <summary>Previous content of an entity, recorded whenever its content changes.</summary>
 public sealed record HistoryEntry(long Id, string Entity, string EntityId, string Content, long At);

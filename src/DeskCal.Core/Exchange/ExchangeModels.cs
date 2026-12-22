@@ -19,7 +19,7 @@ public sealed record ExEvent(
     string Id, string Title, string Body, string Start, string? End, bool AllDay, string? RRule, string? ExtRule, string? Color,
     IReadOnlyList<string> Exceptions, IReadOnlyList<ExReminder> Reminders, IReadOnlyList<string>? Tags = null);
 
-public sealed record ExNote(string Id, string Title, string Content, string? Color);
+public sealed record ExNote(string Id, string Title, string Content, string? Color, string? Folder = null, bool Pinned = false);
 
 /// <summary>Everything one file can carry. CSV and ICS only carry items and events (and their tag names).</summary>
 public sealed record ExchangeBundle(
@@ -135,7 +135,7 @@ public static class ExchangeCleaner
             if (string.IsNullOrWhiteSpace(n.Title) && string.IsNullOrWhiteSpace(n.Content)) { skipped++; continue; }
             string id = string.IsNullOrWhiteSpace(n.Id) ? ExchangeIds.Stable("note-", $"{n.Title}|{n.Content}|{notes.Count}") : n.Id.Trim();
             if (!seen.Add("n:" + id)) { skipped++; continue; }
-            notes.Add(n with { Id = id, Title = n.Title ?? "", Content = (n.Content ?? "").Length > MaxBody ? n.Content![..MaxBody] : n.Content ?? "", Color = ExchangeIds.CleanColor(n.Color) });
+            notes.Add(n with { Id = id, Title = n.Title ?? "", Content = (n.Content ?? "").Length > MaxBody ? n.Content![..MaxBody] : n.Content ?? "", Color = ExchangeIds.CleanColor(n.Color), Folder = NullIfBlank(n.Folder) });
         }
 
         var tags = new List<ExTag>();
