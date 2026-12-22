@@ -721,7 +721,7 @@ public sealed class NoteRepository(DeskCalDb db, IClock clock) : RepoBase(db, cl
     public bool SetColor(string id, string? color)
     {
         using var c = Db.Open();
-        using var cmd = Cmd(c, "UPDATE notes SET color=$col WHERE id=$i AND deleted=0", null, ("$col", color), ("$i", id));
+        using var cmd = Cmd(c, "UPDATE notes SET color=$col, updated_at=$u WHERE id=$i AND deleted=0", null, ("$col", color), ("$u", Clock.NowMs), ("$i", id));
         return cmd.ExecuteNonQuery() > 0;
     }
 

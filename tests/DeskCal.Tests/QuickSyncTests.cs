@@ -15,14 +15,15 @@ public sealed class QuickSyncTests : IDisposable
     {
         var watch = new ChangeWatch(_f.Db);
         var steps = new List<(string What, Action Edit)>();
-        Item item = null!; EventEntry ev = null!; Countdown cd = null!;
+        Item item = null!; EventEntry ev = null!; Countdown cd = null!; Note note = null!;
         steps.Add(("할 일 추가", () => item = _f.Items.Add("2026-12-01", "할 일")));
         steps.Add(("할 일 수정", () => { _f.Clock.Advance(); _f.Items.UpdateContent(item.Id, "고침"); }));
         steps.Add(("할 일 완료", () => { _f.Clock.Advance(); _f.Items.SetDone(item.Id, true); }));
         steps.Add(("알림 추가", () => _f.Reminders.Add(ReminderOwner.Item, item.Id, 10, "09:00")));
         steps.Add(("일정 추가", () => ev = _f.Events.Add("회의", "2026-12-02T10:00", "2026-12-02T11:00", rrule: "FREQ=WEEKLY")));
         steps.Add(("이 날만 건너뛰기", () => _f.Events.AddException(ev.Id, new DateOnly(2026, 12, 9))));
-        steps.Add(("메모 추가", () => _f.Notes.Add("메모", "내용")));
+        steps.Add(("메모 추가", () => note = _f.Notes.Add("메모", "내용")));
+        steps.Add(("메모 색", () => { _f.Clock.Advance(); _f.Notes.SetColor(note.Id, "#FFE066"); }));
         steps.Add(("디데이 추가", () => cd = _f.Countdowns.Add("시험", "2027-01-01")));
         steps.Add(("디데이 수정", () => { _f.Clock.Advance(); _f.Countdowns.Upsert(cd with { ShowCard = true }); }));
         steps.Add(("디데이 삭제", () => _f.Countdowns.Delete(cd.Id)));
