@@ -90,8 +90,10 @@ public class NoteRepositoryExtraTests : IDisposable
     public void Colour_and_undelete()
     {
         var n = _f.Notes.Add("t", "c");
+        _f.Clock.Advance();
         Assert.True(_f.Notes.SetColor(n.Id, "#FFE066"));
         Assert.Equal("#FFE066", _f.Notes.Get(n.Id)!.Color);
+        Assert.Equal(_f.Clock.NowMs, _f.Notes.Get(n.Id)!.UpdatedAt);      // a sync compares this
         _f.Notes.SoftDelete(n.Id);
         Assert.False(_f.Notes.SetColor(n.Id, "#000000"));          // not while deleted
         Assert.Empty(_f.Notes.List());

@@ -49,7 +49,7 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
 
         bool full = from is null && to is null;
         var countdowns = full ? new CountdownRepository(db, clock).List() : [];
-        var notes = full ? new NoteRepository(db, clock).List().Select(n => new ExNote(n.Id, n.Title, n.Content, n.Color)).ToList() : [];
+        var notes = full ? new NoteRepository(db, clock).List().Select(n => new ExNote(n.Id, n.Title, n.Content, n.Color, n.Folder, n.Pinned)).ToList() : [];
         var exTags = full ? tagRepo.List(includeArchived: true).Select(x => new ExTag(x.Id, x.Name, x.Color, x.Icon, x.Archived, x.IsPrivate)).ToList() : null;
         return new ExchangeBundle(exItems, exEvents, countdowns, notes, exTags is { Count: > 0 } ? exTags : null);
     }
@@ -171,8 +171,8 @@ public sealed class ExchangeService(DeskCalDb db, IClock clock, Func<DateOnly, b
         foreach (var n in bundle.Notes)
         {
             using var cmd = Cmd(c, tx,
-                "INSERT OR IGNORE INTO notes(id, title, content, color, status, created_at, updated_at, deleted) VALUES($id,$t,$c,$col,0,$n,$n,0)",
-                ("$id", n.Id), ("$t", n.Title), ("$c", n.Content), ("$col", n.Color), ("$n", now));
+                "INSERT OR IGNORE INTO notes(id, title, content, color, status, created_at, updated_at, deleted, folder, pinned) VALUES($id,$t,$c,$col,0,$n,$n,0,$f,$p)",
+                ("$id", n.Id), ("$t", n.Title), ("$c", n.Content), ("$col", n.Color), ("$n", now), ("$f", n.Folder), ("$p", n.Pinned ? 1 : 0));
             if (cmd.ExecuteNonQuery() == 0) nsk++; else na++;
         }
 

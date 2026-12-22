@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -43,6 +45,7 @@ internal sealed class NotesWindow : Window
         Template = MultilineTextBoxTemplate(),
     };
     private readonly ComboBox _color = new() { MinWidth = 96 };
+    private readonly ToggleButton _pin = PinButton(34, 17);
     private readonly TextBlock _status = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
     private readonly TextBlock _syncNote = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed };
     private readonly Border _syncBtn;
@@ -91,6 +94,82 @@ internal sealed class NotesWindow : Window
         DevHarness.RenderToPng((FrameworkElement)w.Content, path, 780, 540, ModernUi.BgBrush.Color);
     }
 
+    /// <summary>
+    /// Dev aid (regression check, 2026-12-22): drives a real, off-screen window through switching, filtering, a sync arriving while
+    /// editing and closing; an earlier text must never come back and an unsaved edit must never be lost.
+    /// </summary>
+    internal static IEnumerable<(string Name, bool Ok, string Detail)> EditCheck(NoteRepository notes, HistoryRepository history)
+    {
+        var a = notes.Add("A", "old"); var b = notes.Add("B", "b");
+        var w = new NotesWindow(notes, history, null) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
+        w.Show();
+        void Settle() => w.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
+        ListBoxItem? Row(string id) => w._list.Items.OfType<ListBoxItem>().FirstOrDefault(i => ((Note)i.Tag).Id == id);
+        void Go(string id) { Settle(); w._list.SelectedItem = Row(id); Settle(); }
+        (string, bool, string) Editor(string name, string title, string text)
+        {
+            var (t, c) = (w._title.Text, w._text.Text);
+            return (name, t == title && c == text, $"editor '{t}' / '{c}'");
+        }
+        (string, bool, string) Stored(string name, string title, string text)
+        {
+            var n = notes.Get(a.Id)!;
+            return (name, !n.Deleted && n.Title == title && n.Content == text, $"stored '{n.Title}' / '{n.Content}'{(n.Deleted ? " (deleted)" : "")}");
+        }
+
+        Go(a.Id);
+        w._title.Text = "A1"; w._text.Text = "new";
+        Go(b.Id);
+        yield return Stored("leaving a note saves it", "A1", "new");
+        string rowTitle = ((DockPanel)Row(a.Id)!.Content).Children.OfType<StackPanel>().Single().Children.OfType<TextBlock>().First().Text;
+        yield return ("the list shows the new title after leaving", rowTitle == "A1", $"row '{rowTitle}'");
+        Go(a.Id);
+        yield return Editor("coming back shows the saved text", "A1", "new");
+        w._text.Text += "+more";
+        Go(b.Id);
+        yield return Stored("editing after coming back keeps the earlier edit", "A1", "new+more");
+
+        // colour and pin set elsewhere, then back to the note through the unchanged list
+        notes.Update(a.Id, "A2", "text2"); notes.SetColor(a.Id, MainWindow.Palette.First(p => p.Hex is not null).Hex); notes.SetPinned(a.Id, true);
+        Go(a.Id);
+        yield return Editor("a change made elsewhere is what opens", "A2", "text2");
+        yield return ("colour and pin are the stored ones", w._pin.IsChecked == true && w._color.SelectedIndex > 0, $"pin {w._pin.IsChecked}, colour {w._color.SelectedIndex}");
+
+        // the filter rebuilds the list around an unsaved edit
+        w._text.Text = "typing"; w._text.CaretIndex = 3;
+        w._filter.Text = "A2"; Settle();
+        yield return Editor("filtering keeps the unsaved edit", "A2", "typing");
+        yield return ("filtering keeps the caret", w._text.CaretIndex == 3, $"caret {w._text.CaretIndex}");
+        w._filter.Text = "B"; Settle();
+        yield return Editor("filtering the note away keeps the unsaved edit", "A2", "typing");
+        Go(b.Id);
+        yield return Stored("switching from a filtered-away note saves it", "A2", "typing");
+        w._filter.Text = ""; Go(a.Id);
+        yield return Editor("clearing the filter and coming back shows the saved text", "A2", "typing");
+
+        // a sync changes the note while it is being edited
+        w._title.Text = "my title"; w._title.CaretIndex = 2;
+        notes.Update(a.Id, "A2", "from the phone"); w.RefreshFromExternal(); Settle();
+        yield return ("a sync keeps the unsaved title and the caret", w._title.Text == "my title" && w._title.CaretIndex == 2, $"title '{w._title.Text}', caret {w._title.CaretIndex}");
+        Go(b.Id);
+        yield return Stored("saving only the title keeps the text a sync brought", "my title", "from the phone");
+        Go(a.Id);
+        w._text.Text = "mine";
+        notes.Update(a.Id, "phone title", "from the phone"); w.RefreshFromExternal(); Settle();
+        w.SaveCurrent();
+        yield return Stored("saving only the text keeps the title a sync brought", "phone title", "mine");
+        yield return Editor("and the editor shows both", "phone title", "mine");
+        w._text.Text = "still writing";
+        notes.SoftDelete(a.Id); w.RefreshFromExternal(); Settle();
+        Go(b.Id);
+        yield return Stored("a note deleted elsewhere while being edited is kept", "phone title", "still writing");
+
+        w.RefreshFromExternal(); Go(a.Id);
+        w._text.Text = "last words";
+        w.Close();
+        yield return Stored("closing the window saves the edit", "phone title", "last words");
+    }
+
     private NotesWindow(NoteRepository notes, HistoryRepository history, NotesSyncHost? sync)
     {
         _notes = notes; _history = history; _sync = sync;
@@ -132,7 +211,9 @@ internal sealed class NotesWindow : Window
         DockPanel.SetDock(_color, Dock.Right);
         _color.Margin = new Thickness(8, 0, 0, 0);
         var titleWrap = WithPlaceholder(_title, "제목");
-        top.Children.Add(_color); top.Children.Add(titleWrap);
+        DockPanel.SetDock(_pin, Dock.Right);
+        _pin.Margin = new Thickness(8, 0, 0, 0);
+        top.Children.Add(_pin); top.Children.Add(_color); top.Children.Add(titleWrap);
 
         var textWrap = WithPlaceholder(_text, "내용을 입력하세요…", new Thickness(11, 9, 11, 0), VerticalAlignment.Top);
         textWrap.Margin = new Thickness(0, 8, 0, 0);
@@ -167,7 +248,7 @@ internal sealed class NotesWindow : Window
         {
             if (_loading) return;
             SaveCurrent(reload: false);     // reloading here would put the selection back on the note being left
-            if (_list.SelectedItem is ListBoxItem { Tag: Note n }) Load(n); else Load(null);
+            Load(_list.SelectedItem is ListBoxItem { Tag: Note n } && _notes.Get(n.Id) is { Deleted: false } stored ? stored : null);      // the row may be older than the database
         };
         _color.SelectionChanged += (_, _) =>
         {
@@ -175,6 +256,7 @@ internal sealed class NotesWindow : Window
             _notes.SetColor(_currentId, (_color.SelectedItem as ComboBoxItem)?.Tag as string);
             Reload(_currentId);
         };
+        _pin.Click += (_, _) => { if (_currentId is not null) SetPinned(_currentId, _pin.IsChecked == true); };
         Closing += (_, _) => SaveCurrent();
         PreviewKeyDown += (_, e) => { if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; SaveCurrent(announce: true); } };
 
@@ -281,6 +363,48 @@ internal sealed class NotesWindow : Window
         return grid;
     }
 
+    private void SetPinned(string id, bool pinned)
+    {
+        _notes.SetPinned(id, pinned);
+        Reload(_currentId);
+    }
+
+    /// <summary>The "show on the calendar" pin: an outline when off, filled in the accent colour when on.</summary>
+    private static ToggleButton PinButton(double size, double iconSize)
+    {
+        var icon = ModernUi.FlatIcon(ModernUi.Icons.Pin, null, iconSize);
+        var bd = new FrameworkElementFactory(typeof(Border), "bd");
+        bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BackgroundProperty));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        bd.AppendChild(content);
+        var template = new ControlTemplate(typeof(ToggleButton)) { VisualTree = bd };
+        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, ModernUi.HoverBrush, "bd"));
+        template.Triggers.Add(hover);
+        var disabled = new Trigger { Property = IsEnabledProperty, Value = false };
+        disabled.Setters.Add(new Setter(OpacityProperty, 0.4));
+        template.Triggers.Add(disabled);
+
+        var btn = new ToggleButton { Width = size, Height = size, Content = icon, Template = template, Cursor = System.Windows.Input.Cursors.Hand };
+        AutomationProperties.SetName(btn, "달력에 표시");
+        void Paint()
+        {
+            bool on = btn.IsChecked == true;
+            var path = (Path)icon.Child;
+            path.Stroke = on ? ModernUi.AccentBrush : ModernUi.MutedBrush;
+            path.Fill = on ? ModernUi.AccentBrush : Brushes.Transparent;
+            btn.Background = on ? ModernUi.AccentSoftBrush : Brushes.Transparent;
+            btn.ToolTip = on ? "달력에 표시 중 (누르면 해제)" : "달력에 표시";
+        }
+        btn.Checked += (_, _) => Paint();
+        btn.Unchecked += (_, _) => Paint();
+        Paint();
+        return btn;
+    }
+
     private static ControlTemplate MultilineTextBoxTemplate()
     {
         var bd = new FrameworkElementFactory(typeof(Border), "bd");
@@ -325,19 +449,31 @@ internal sealed class NotesWindow : Window
         _list.Items.Clear();
         foreach (var n in _notes.List().Where(n => q.Length == 0 || (n.Title + "\n" + n.Content).Contains(q, StringComparison.OrdinalIgnoreCase)))
         {
-            var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-            var bar = new Border { Width = 4, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(2), Background = UiColors.TryBrush(n.Color) ?? Brushes.Transparent };
-            DockPanel.SetDock(bar, Dock.Left);
-            var info = new StackPanel();
-            info.Children.Add(new TextBlock { Text = n.Title.Length > 0 ? n.Title : "(제목 없음)", FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = FirstLine(n.Content), Foreground = ModernUi.MutedBrush, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
-            info.Children.Add(new TextBlock { Text = DateTimeOffset.FromUnixTimeMilliseconds(n.UpdatedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), Foreground = ModernUi.MutedBrush, FontSize = 10.5 });
-            row.Children.Add(bar); row.Children.Add(info);
-            var item = new ListBoxItem { Content = row, Tag = n };
+            if (n.Id == _currentId) _pin.IsChecked = n.Pinned;
+            var item = new ListBoxItem { Content = Row(n), Tag = n };
             _list.Items.Add(item);
             if (n.Id == select) item.IsSelected = true;
         }
         _loading = false;
+    }
+
+    private DockPanel Row(Note n)
+    {
+        var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
+        var bar = new Border { Width = 4, Margin = new Thickness(0, 0, 6, 0), CornerRadius = new CornerRadius(2), Background = UiColors.TryBrush(n.Color) ?? Brushes.Transparent };
+        DockPanel.SetDock(bar, Dock.Left);
+        var info = new StackPanel();
+        info.Children.Add(new TextBlock { Text = n.Title.Length > 0 ? n.Title : "(제목 없음)", FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = FirstLine(n.Content), Foreground = ModernUi.MutedBrush, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Text = DateTimeOffset.FromUnixTimeMilliseconds(n.UpdatedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), Foreground = ModernUi.MutedBrush, FontSize = 10.5 });
+        var pin = PinButton(26, 14);
+        pin.IsChecked = n.Pinned;
+        pin.Focusable = false;      // the pin next to the title is the keyboard's way to it
+        pin.VerticalAlignment = VerticalAlignment.Top;
+        pin.Click += (_, _) => SetPinned(n.Id, pin.IsChecked == true);
+        DockPanel.SetDock(pin, Dock.Right);
+        row.Children.Add(bar); row.Children.Add(pin); row.Children.Add(info);
+        return row;
     }
 
     private static string FirstLine(string s) => s.Split('\n', 2)[0].Trim();
@@ -348,7 +484,8 @@ internal sealed class NotesWindow : Window
         _currentId = n?.Id;
         _loadedTitle = _title.Text = n?.Title ?? "";
         _loadedText = _text.Text = n?.Content ?? "";
-        _title.IsEnabled = _text.IsEnabled = _color.IsEnabled = n is not null;
+        _title.IsEnabled = _text.IsEnabled = _color.IsEnabled = _pin.IsEnabled = n is not null;
+        _pin.IsChecked = n?.Pinned ?? false;
         _color.SelectedIndex = Math.Max(0, _color.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => string.Equals(i.Tag as string, n?.Color, StringComparison.OrdinalIgnoreCase)) + 1);
         _status.Text = n is null ? "  메모를 고르거나 '새 메모'를 누르세요." : "";
         _loading = false;
@@ -357,11 +494,19 @@ internal sealed class NotesWindow : Window
     private void SaveCurrent(bool announce = false, bool reload = true)
     {
         if (_currentId is null) return;
-        if (_title.Text == _loadedTitle && _text.Text == _loadedText) { if (announce) _status.Text = "  변경 사항 없음"; return; }
-        _notes.Update(_currentId, _title.Text.Trim(), _text.Text);
+        bool titleEdited = _title.Text != _loadedTitle, textEdited = _text.Text != _loadedText;
+        if (!titleEdited && !textEdited) { if (announce) _status.Text = "  변경 사항 없음"; return; }
+        if (_notes.Get(_currentId) is not { } stored) return;
+        if (stored.Deleted) _notes.Undelete(_currentId);      // deleted on another device meanwhile: a note being edited is kept, as in a sync
+        // the part not edited here may have changed meanwhile (sync): take the stored one, not what was loaded earlier
+        if (!titleEdited) _title.Text = stored.Title;
+        if (!textEdited) _text.Text = stored.Content;
+        _notes.Update(_currentId, titleEdited ? _title.Text.Trim() : stored.Title, _text.Text);
         _loadedTitle = _title.Text; _loadedText = _text.Text;
         _status.Text = "  저장됨 " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
         if (reload) Reload(_currentId);
+        else if (_list.Items.OfType<ListBoxItem>().FirstOrDefault(i => i.Tag is Note n && n.Id == _currentId) is { } item && _notes.Get(_currentId) is { } saved)
+            (item.Content, item.Tag) = (Row(saved), saved);
     }
 
     private void NewNote()

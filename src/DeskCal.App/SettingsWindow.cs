@@ -992,11 +992,23 @@ internal sealed class SettingsWindow : Window
         var folderNote = new TextBlock { Foreground = Frozen(Color.FromRgb(0xC0, 0x39, 0x2B)), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(14, 0, 14, 8) };
         var folder = Field(c => c.Folder, (c, v) =>
         {
-            bool ok = DeskCal.Sync.GitCalendarSync.IsValidFolder(v);
-            folderNote.Text = ok ? "" : "폴더 이름에는 / \\ : * ? \" < > | 를 쓸 수 없고 . 으로 시작할 수 없습니다.";
-            folderNote.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
-            return ok ? c with { Folder = v } : c;
+            string? problem = FolderProblem(v, c.NotesFolder);
+            folderNote.Text = problem ?? "";
+            folderNote.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
+            return problem is null ? c with { Folder = v } : c;
         }, 200);
+        var notesFolderNote = new TextBlock { Foreground = Frozen(Color.FromRgb(0xC0, 0x39, 0x2B)), FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed, Margin = new Thickness(14, 0, 14, 8) };
+        var notesFolder = Field(c => c.NotesFolder, (c, v) =>
+        {
+            string? problem = v.Length == 0 ? null : FolderProblem(v, c.Folder);
+            notesFolderNote.Text = problem ?? "";
+            notesFolderNote.Visibility = problem is null ? Visibility.Collapsed : Visibility.Visible;
+            return problem is null ? c with { NotesFolder = v } : c;
+        }, 200);
+        static string? FolderProblem(string folder, string other) =>
+            !DeskCal.Sync.GitCalendarSync.IsValidFolder(folder) ? "폴더 이름에는 / \\ : * ? \" < > | 를 쓸 수 없고 . 으로 시작할 수 없습니다."
+            : !DeskCal.Sync.CalendarFolderLayout.IsSeparateNotesFolder(folder, other) ? "일정 폴더와 메모 폴더는 이름이 서로 달라야 합니다."
+            : null;
 
         var status = new TextBlock { Foreground = MutedBrush, TextWrapping = TextWrapping.Wrap, MaxWidth = 420, TextAlignment = TextAlignment.Right };
         void ShowGitStatus(string text)
@@ -1043,6 +1055,8 @@ internal sealed class SettingsWindow : Window
             urlNote,
             RowCustom("폴더", "저장소 안에서 캘린더가 쓰는 폴더. 다른 폴더는 건드리지 않습니다", folder),
             folderNote,
+            RowCustom("메모 폴더", "메모를 M-MobileMemo와 공유할 폴더(예: my_memo_sync). 지정하면 메모는 이 폴더로만, 나머지는 위 폴더로만 동기화합니다. 비워 두면 메모도 위 폴더를 씁니다. 위 폴더에 이미 있는 메모 파일은 지우지 않습니다", notesFolder),
+            notesFolderNote,
             RowCombo("자동 동기화", "일정·할 일 등 데이터가 바뀌면 즉시 동기화하며, 프로그램이 켜진 동안 이 간격으로도 변경 사항을 확인합니다 (켤 때도 한 번)",
                 [("끔", 0), ("5분", 5), ("15분", 15), ("30분", 30), ("1시간", 60)], () => Cur().IntervalMinutes, v => Change(c => c with { IntervalMinutes = v })),
             RowLink("지금 동기화", "받아서 합치고 올립니다. 이 컴퓨터의 내용을 바꾸기 전에는 데이터 폴더의 backup 에 복사본을 남깁니다", "실행", () => _ = Run()),

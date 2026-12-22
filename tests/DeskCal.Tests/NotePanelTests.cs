@@ -48,12 +48,13 @@ public class NotePanelTests
     // ---- which memos
 
     [Theory]
-    [InlineData("제목", "", false, true)]
-    [InlineData("", "내용", false, true)]
-    [InlineData(" ", "\n", false, false)]
-    [InlineData("제목", "내용", true, false)]
-    public void ShowsMemosWithTextThatAreNotDeleted(string title, string content, bool deleted, bool shown) =>
-        Assert.Equal(shown, NotePanel.Shows(new Note("n", title, content, null, 0, 1, 1, deleted)));
+    [InlineData("제목", "", true, false, true)]
+    [InlineData("", "내용", true, false, true)]
+    [InlineData("제목", "내용", false, false, false)]
+    [InlineData(" ", "\n", true, false, false)]
+    [InlineData("제목", "내용", true, true, false)]
+    public void ShowsPinnedMemosWithTextThatAreNotDeleted(string title, string content, bool pinned, bool deleted, bool shown) =>
+        Assert.Equal(shown, NotePanel.Shows(new Note("n", title, content, null, 0, 1, 1, deleted, Pinned: pinned)));
 
     // ---- placement (120 wide, at least 72)
 

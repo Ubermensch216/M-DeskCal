@@ -31,6 +31,15 @@ public sealed record GitSyncReport(
 
     public bool ChangedLocal => Received > 0 || RemovedHere > 0 || HolidaysChanged;
 
+    /// <summary>
+    /// This round and the next one (another folder) as one report. The earlier fingerprint is kept: an edit made between the two
+    /// rounds may have been missed by the first.
+    /// </summary>
+    public GitSyncReport Plus(GitSyncReport next) => new(
+        Received + next.Received, RemovedHere + next.RemovedHere, Sent + next.Sent, RemovedThere + next.RemovedThere,
+        Conflicts + next.Conflicts, Skipped + next.Skipped, HolidaysChanged || next.HolidaysChanged, Pushed || next.Pushed,
+        [.. Warnings, .. next.Warnings]) { SyncedFingerprint = SyncedFingerprint };
+
     public string Summary()
     {
         if (Received + RemovedHere + Sent + RemovedThere == 0 && Conflicts == 0) return "바뀐 것이 없습니다.";
@@ -84,6 +93,18 @@ public interface ICalendarFolderRemote
     Task<PushOutcome> PushAsync(RemoteFolder from, FolderChanges changes, string message, CancellationToken ct);
 }
 
+/// <summary>
+/// Which records a round shares through its folder. Records outside the scope are left alone on both sides: not read, not written
+/// and never taken for deleted.
+/// </summary>
+public enum FolderSyncScope
+{
+    Everything,
+    /// <summary>All but the notes, which have a sync folder of their own.</summary>
+    WithoutNotes,
+    NotesOnly,
+}
+
 /// <param name="RemoteId">Names the repository for the agreed-state file (a different id means a first sync).</param>
 /// <param name="Folder">The calendar folder inside the repository.</param>
 /// <param name="BaseFile">Where this device keeps what both sides agreed on at the last sync.</param>
@@ -98,6 +119,11 @@ public sealed record FolderSyncOptions(string RemoteId, string Folder, string Ba
     public bool AskBeforeRisk { get; init; }
     /// <summary>The user saw the question and wants this round to go ahead.</summary>
     public bool Confirmed { get; init; }
+    /// <summary>A device that keeps notes in a folder of their own runs two rounds, each with its own <see cref="BaseFile"/>.</summary>
+    public FolderSyncScope Scope { get; init; }
+
+    internal bool Covers(string key) => Scope == FolderSyncScope.Everything
+        || (CalendarSnapshot.KindOf(key) == CalendarSnapshot.Notes) == (Scope == FolderSyncScope.NotesOnly);
 }
 
 /// <summary>Where each record lives in the calendar folder, and the folder's own files. Shared by every transport.</summary>
@@ -111,6 +137,10 @@ public static class CalendarFolderLayout
     private static readonly Regex SafeFolder = new(@"^[^\\/:*?""<>|.\s][^\\/:*?""<>|]{0,79}$", RegexOptions.Compiled);
 
     public static bool IsValidFolder(string folder) => SafeFolder.IsMatch(folder) && !folder.EndsWith('.') && !folder.EndsWith(' ');
+
+    /// <summary>May notes be kept in <paramref name="notesFolder"/> next to the calendar's <paramref name="folder"/>? (Names differing only in case are one folder on Windows; nesting is impossible, a name holds no '/'.)</summary>
+    public static bool IsSeparateNotesFolder(string notesFolder, string folder) =>
+        IsValidFolder(notesFolder) && !notesFolder.Equals(folder, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>"items/&lt;id&gt;" → "items/&lt;id&gt;.json" (an id that is not safe as a file name gets a hashed name; the id itself is inside the file).</summary>
     public static string PathFor(string key)
@@ -178,6 +208,8 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
     /// that was swapped for an older copy, restored from a backup or created anew no longer carries it.
     /// </summary>
     public const string BaseIdKey = "foldersync.base_id";
+    /// <summary>The same for the agreed state of a <see cref="FolderSyncScope.NotesOnly"/> round.</summary>
+    public const string NotesBaseIdKey = BaseIdKey + ".notes";
     /// <summary>A round deleting at least this many records, and at least a quarter of the calendar, is not taken on trust.</summary>
     private const int MassDeletion = 10;
 
@@ -221,7 +253,7 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
         var unreadable = new HashSet<string>(StringComparer.Ordinal);        // keys whose file is broken: left alone on both sides
         foreach (var file in folder.Files)
         {
-            if (CalendarFolderLayout.KindOfPath(file.RelPath) is not { } kind) continue;
+            if (CalendarFolderLayout.KindOfPath(file.RelPath) is not { } kind || !o.Covers(kind)) continue;
             string fallbackKey = kind is CalendarSnapshot.Timetable or CalendarSnapshot.Holidays
                 ? kind : kind + "/" + Path.GetFileNameWithoutExtension(file.RelPath);
             if (file.Text is null)
@@ -248,19 +280,24 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
         string fpBeforeCollect = watch.Fingerprint();
         var local = snapshot.Collect();
         var stored = BaseStore.Load(o.BaseFile, o.RemoteId, folder.Branch, o.Folder);
+        // records that left this folder's scope are forgotten, so taking them back in later is a first sync (nothing counts as deleted)
+        foreach (var key in stored.Hashes.Keys.Where(k => !o.Covers(k)).ToList()) stored.Hashes.Remove(key);
         var settings = new SettingsStore(db);
-        string? calendarId = settings.GetString(BaseIdKey);
+        string baseIdKey = o.Scope == FolderSyncScope.NotesOnly ? NotesBaseIdKey : BaseIdKey;
+        string? calendarId = settings.GetString(baseIdKey);
         // an agreed state recorded with another database says nothing about this one: what is missing here was not deleted here
         bool otherCalendar = stored.Id is not null && stored.Id != calendarId;
         var baseState = otherCalendar ? new Dictionary<string, string>(StringComparer.Ordinal) : stored.Hashes;
         bool ask = o.AskBeforeRisk && !o.Confirmed;
+        GitException Question(string message) =>
+            new((o.Scope == FolderSyncScope.NotesOnly ? $"[메모 폴더 {o.Folder}] " : "") + message) { NeedsConfirmation = true };
         if (otherCalendar)
         {
             if (ask) throw Question("이 컴퓨터의 달력이 마지막 동기화 때의 것과 다릅니다. 옛 사본이나 백업으로 바뀌었을 수 있습니다.\n" +
                                     "계속하면 지난 동기화 기록을 쓰지 않고 저장소와 합칩니다. 옛 항목이 다시 나타날 수 있습니다.");
             warnings.Add("달력이 마지막 동기화 때의 것과 달라, 지난 기록 없이 저장소와 합쳤습니다.");
         }
-        var localDocs = local.Docs.Where(kv => !unreadable.Contains(kv.Key)).ToDictionary();
+        var localDocs = local.Docs.Where(kv => o.Covers(kv.Key) && !unreadable.Contains(kv.Key)).ToDictionary();
         var baseHashes = baseState.Where(kv => !unreadable.Contains(kv.Key)).ToDictionary();
 
         var plan = GitMerge.Plan(localDocs, local.DeletedAt, remote, baseHashes);
@@ -318,12 +355,10 @@ public sealed class CalendarFolderSync(DeskCalDb db, CalendarSnapshot snapshot)
         return new Round(report, new FolderChanges(writes, deletes), () =>
         {
             string id = unchanged ? stored.Id! : Guid.NewGuid().ToString("N");
-            if (!unchanged) settings.SetString(BaseIdKey, id);      // the database first: stopping in between only costs a careful next sync
+            if (!unchanged) settings.SetString(baseIdKey, id);      // the database first: stopping in between only costs a careful next sync
             BaseStore.Save(o.BaseFile, o.RemoteId, branch, o.Folder, id, agreed);
         });
     }
-
-    private static GitException Question(string message) => new(message) { NeedsConfirmation = true };
 
     private static void CheckFormat(FolderFile? file)
     {

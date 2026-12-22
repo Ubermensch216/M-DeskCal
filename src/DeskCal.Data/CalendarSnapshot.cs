@@ -34,7 +34,7 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
     private static readonly HashSet<string> CountdownKnown = new(StringComparer.Ordinal)
         { "id", "title", "date", "type", "showCard", "showBottom", "lunar", "updatedAt" };
     private static readonly HashSet<string> NoteKnown = new(StringComparer.Ordinal)
-        { "id", "title", "content", "color", "status", "createdAt", "updatedAt" };
+        { "id", "title", "content", "color", "status", "createdAt", "updatedAt", "folder", "pinned" };
     private static readonly HashSet<string> SeriesKnown = new(StringComparer.Ordinal)
         { "id", "rrule", "extRule", "startDay", "remind", "updatedAt" };
     private static readonly HashSet<string> TagKnown = new(StringComparer.Ordinal)
@@ -138,13 +138,14 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                     r.GetInt32(4) != 0, r.GetInt32(5) != 0, r.GetInt32(6) != 0), stamp), ExtraOf(key)), stamp);
             }
 
-        using (var cmd = Cmd(c, tx, "SELECT id, title, content, color, status, created_at, updated_at, deleted FROM notes"))
+        using (var cmd = Cmd(c, tx, "SELECT id, title, content, color, status, created_at, updated_at, deleted, folder, pinned FROM notes"))
         using (var r = cmd.ExecuteReader())
             while (r.Read())
             {
                 string key = Notes + "/" + r.GetString(0);
                 if (r.GetInt32(7) != 0) { gone[key] = r.GetInt64(6); continue; }
-                Add(key, Write(new SNote(r.GetString(0), r.GetString(1), r.GetString(2), Str(r, 3), r.GetInt32(4), r.GetInt64(5), r.GetInt64(6)), ExtraOf(key)), r.GetInt64(6));
+                Add(key, Write(new SNote(r.GetString(0), r.GetString(1), r.GetString(2), Str(r, 3), r.GetInt32(4), r.GetInt64(5), r.GetInt64(6),
+                    Str(r, 8), r.GetInt32(9) != 0), ExtraOf(key)), r.GetInt64(6));
             }
 
         using (var cmd = Cmd(c, tx, "SELECT id, rrule, ext_rule, start_day, remind, updated_at FROM item_series"))
@@ -371,9 +372,10 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                 if (Scalar(c, tx, "SELECT content FROM notes WHERE id=$i", ("$i", n.Id)) is string old && old != n.Content)
                     HistoryRepository.Record(c, tx, EntityNames.Note, n.Id, old, now);
                 Exec(c, tx,
-                    "INSERT INTO notes(id, title, content, color, status, created_at, updated_at, deleted) VALUES($id,$t,$c,$col,$st,$ca,$ua,0) " +
-                    "ON CONFLICT(id) DO UPDATE SET title=$t, content=$c, color=$col, status=$st, created_at=$ca, updated_at=$ua, deleted=0",
-                    ("$id", n.Id), ("$t", n.Title), ("$c", n.Content), ("$col", n.Color), ("$st", n.Status), ("$ca", n.CreatedAt), ("$ua", n.UpdatedAt));
+                    "INSERT INTO notes(id, title, content, color, status, created_at, updated_at, deleted, folder, pinned) VALUES($id,$t,$c,$col,$st,$ca,$ua,0,$f,$p) " +
+                    "ON CONFLICT(id) DO UPDATE SET title=$t, content=$c, color=$col, status=$st, created_at=$ca, updated_at=$ua, deleted=0, folder=$f, pinned=$p",
+                    ("$id", n.Id), ("$t", n.Title), ("$c", n.Content), ("$col", n.Color), ("$st", n.Status), ("$ca", n.CreatedAt), ("$ua", n.UpdatedAt),
+                    ("$f", n.Folder), ("$p", n.Pinned ? 1 : 0));
                 break;
             }
             case Series:
@@ -455,7 +457,8 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
     private sealed record SEvent(string Id, string Title, string Body, string Start, string? End, bool AllDay, string? Tz, string? RRule, string? ExtRule,
                                  int Status, string? Color, long CreatedAt, long UpdatedAt, IReadOnlyList<string> Exceptions, IReadOnlyList<RemindSpec> Reminders,
                                  string? CountdownId, IReadOnlyList<string> Tags);
-    private sealed record SNote(string Id, string Title, string Content, string? Color, int Status, long CreatedAt, long UpdatedAt);
+    private sealed record SNote(string Id, string Title, string Content, string? Color, int Status, long CreatedAt, long UpdatedAt,
+                                string? Folder, bool Pinned);
     private sealed record SSeries(string Id, string? RRule, string? ExtRule, string StartDay, string Remind, long UpdatedAt);
     private sealed record SCountdown(Countdown Value, long UpdatedAt);
     private sealed record STag(string Id, string Name, string Color, string? Icon, int Sort, bool Archived, bool IsPrivate,
@@ -513,6 +516,8 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
                     known = NoteKnown;
                     w.WriteString("id", n.Id); w.WriteString("title", n.Title); w.WriteString("content", n.Content); Opt(w, "color", n.Color);
                     w.WriteNumber("status", n.Status); w.WriteNumber("createdAt", n.CreatedAt); w.WriteNumber("updatedAt", n.UpdatedAt);
+                    if (n.Folder is not null) w.WriteString("folder", n.Folder);
+                    if (n.Pinned) w.WriteBoolean("pinned", true);
                     break;
                 case SSeries s:
                     known = SeriesKnown;
@@ -680,7 +685,7 @@ public sealed class CalendarSnapshot(DeskCalDb db, IClock clock, string holidays
         Bool(e, "showCard"), Bool(e, "showBottom"), Bool(e, "lunar")), Long(e, "updatedAt"));
 
     private static SNote ReadNote(JsonElement e) => new(Req(e, "id"), Opt(e, "title") ?? "", Opt(e, "content") ?? "", Opt(e, "color"), Int(e, "status"),
-        Long(e, "createdAt"), Long(e, "updatedAt"));
+        Long(e, "createdAt"), Long(e, "updatedAt"), Opt(e, "folder") is { Length: > 0 } f ? f : null, Bool(e, "pinned"));
 
     private static SSeries ReadSeries(JsonElement e) => new(Req(e, "id"), Opt(e, "rrule"), Opt(e, "extRule"), Day(e, "startDay"), Opt(e, "remind") ?? "", Long(e, "updatedAt"));
 

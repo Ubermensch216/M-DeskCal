@@ -283,12 +283,16 @@ internal static class DevHarness
         var today = DateOnly.FromDateTime(DateTime.Today);
 
         // --- notes
-        var n1 = notes.Add("장보기", "우유\n빵\n달걀"); notes.SetColor(n1.Id, "#FFE066");
+        var n1 = notes.Add("장보기", "우유\n빵\n달걀"); notes.SetColor(n1.Id, "#FFE066"); notes.SetPinned(n1.Id, true);
         notes.Update(n1.Id, "장보기", "우유\n빵\n달걀\n치즈");
         var n2 = notes.Add("회의 메모", "안건 1. 일정 점검\n안건 2. 예산");
         NotesWindow.Snapshot(notes, history, Path.Combine(dir, "m9-notes.png"));
         Check("notes written and rendered", File.Exists(Path.Combine(dir, "m9-notes.png")) && notes.List().Count == 2 && history.List(EntityNames.Note, n1.Id).Count == 1);
 
+        string editDb = Path.Combine(dir, $"m9-notes-edit-{Guid.NewGuid():N}.db");      // its own notes, away from the counts above
+        var scratch = new DeskCalDb(editDb); scratch.Migrate();
+        foreach (var (name, ok, detail) in NotesWindow.EditCheck(new NoteRepository(scratch, new SystemClock()), new HistoryRepository(scratch, new SystemClock())))
+            Check("notes: " + name, ok, detail);
         NotePanelChecks(board, notes, dir, Check);
 
         // --- timetable: a week, widget + editor
@@ -346,6 +350,9 @@ internal static class DevHarness
             .. MainWindow.Palette.Where(c => c.Hex is not null).Select((c, i) => new Note($"c{i}", c.Name + " 메모", c.Name, c.Hex, 0, 1, 1)),
             new("long", "긴 메모", string.Join('\n', Enumerable.Range(1, 60).Select(i => $"{i}번째 줄")), "#B197FC", 0, 1, 1),
         ];
+        int pinned = samples.Count;
+        samples = [.. samples.Select(n => n with { Pinned = true }).Append(new("off", "핀 없는 메모", "보이면 안 됨", null, 0, 1, 1)).Where(NotePanel.Shows)];
+        check("memo panel leaves out a memo without a pin", samples.Count == pinned && samples.All(n => n.Id != "off"), $"{samples.Count}/{pinned}");
         var wall = System.Windows.Media.Color.FromRgb(0x3A, 0x5F, 0x7A);
         var panel = new NotePanelView();
         panel.SetNotes(samples, new BoardSettings());
@@ -394,7 +401,9 @@ internal static class DevHarness
         Step(() => panel.SetNotes([samples[1]], new BoardSettings()));                                  // deleted while unfolded: folds
         check("memo panel unfolds and folds", seen.SequenceEqual(["p1", "p2", "p2", null, "p1", null]), string.Join(",", seen.Select(s => s ?? "-")));
         panel.SetNotes([], new BoardSettings());
-        check("memo panel is empty without memos (hidden, also while locked)", !panel.HasNotes && notes.List().All(NotePanel.Shows), "");
+        check("memo panel is empty without memos (hidden, also while locked)", !panel.HasNotes, "");
+        var shown = notes.List().Where(NotePanel.Shows).Select(n => n.Title).ToList();
+        check("memo panel shows the pinned stored memo only", shown.SequenceEqual(["장보기"]), string.Join(",", shown));
     }
 
     private static void MakePicture(string path, int w, int h, int variant)

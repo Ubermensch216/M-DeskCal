@@ -1,0 +1,12 @@
+{
+  "id": "note-folder-pinned",
+  "title": "회의",
+  "content": "- [ ] 안건 정리",
+  "color": null,
+  "status": 0,
+  "createdAt": 1764547200000,
+  "updatedAt": 1764550800000,
+  "folder": "업무 \"A\"",
+  "pinned": true,
+  "archivedFuture": 1
+}
