@@ -20,9 +20,9 @@ namespace DeskCal.App;
 internal sealed record NotesSyncHost(Func<Task<(bool Ok, string? Message)>> SyncNow, Action OpenSettings, Func<bool> IsRunning);
 
 /// <summary>
-/// The notes module: free-form notes with a title, text and colour, a filter box, change history with restore, and delete
-/// (soft: "휴지통에서 복원" brings the most recent deleted note back). Edits are saved automatically when the selection
-/// changes, the window closes, or Ctrl+S is pressed.
+/// The notes module: free-form notes with a title, text and colour, folders, a filter box, change history with restore, and delete of the
+/// selected or all listed notes (soft: "삭제한 메모 되살리기" brings back what was deleted last, then what was deleted before that). Of
+/// several selected notes one is in the editor. Edits are saved automatically when another note is opened, the window closes, or Ctrl+S is pressed.
 /// </summary>
 internal sealed class NotesWindow : Window
 {
@@ -30,9 +30,14 @@ internal sealed class NotesWindow : Window
 
     private readonly NoteRepository _notes;
     private readonly HistoryRepository _history;
+    private readonly NoteFolders _folders;
     private readonly NotesSyncHost? _sync;
     private readonly TextBox _filter = new() { Padding = new Thickness(9, 6, 9, 6) };
-    private readonly ListBox _list = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _view = new();
+    private readonly ListBox _list = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch, SelectionMode = SelectionMode.Extended };
+    private readonly TextBlock _count = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, Margin = new Thickness(2, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly Button _move, _deleteSelected, _deleteAll, _noteFolder;
+    private readonly TextBlock _noteFolderText = new() { TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBox _title = new() { Padding = new Thickness(10, 6, 10, 6), FontWeight = FontWeights.SemiBold, FontSize = 15 };
     private readonly TextBox _text = new()
     {
@@ -46,17 +51,18 @@ internal sealed class NotesWindow : Window
     };
     private readonly ComboBox _color = new() { MinWidth = 96 };
     private readonly ToggleButton _pin = PinButton(34, 17);
-    private readonly TextBlock _status = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
+    private readonly TextBlock _status = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, Margin = new Thickness(2, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _syncNote = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed };
     private readonly Border _syncBtn;
     private readonly Path _syncIcon;
     private readonly RotateTransform _syncRotate = new(0);
     private bool _syncRunning;
     private string? _currentId;
+    private string? _folder;      // the folder being viewed; null = all notes
     private string _loadedTitle = "", _loadedText = "";
     private bool _loading;
 
-    public static void ShowOrActivate(NoteRepository notes, HistoryRepository history, NotesSyncHost? sync = null)
+    public static void ShowOrActivate(NoteRepository notes, HistoryRepository history, NoteFolders folders, NotesSyncHost? sync = null)
     {
         if (_open is { } w)
         {
@@ -65,7 +71,7 @@ internal sealed class NotesWindow : Window
             w.Activate();
             return;
         }
-        _open = new NotesWindow(notes, history, sync);
+        _open = new NotesWindow(notes, history, folders, sync);
         _open.Closed += (_, _) => _open = null;
         _open.Show();
         _open.Activate();
@@ -88,20 +94,26 @@ internal sealed class NotesWindow : Window
     }
 
     /// <summary>Dev aid: build the window without showing it and render it.</summary>
-    internal static void Snapshot(NoteRepository notes, HistoryRepository history, string path)
+    internal static void Snapshot(NoteRepository notes, HistoryRepository history, NoteFolders folders, string path, double width = 780, double height = 600, string? folder = null, int selected = 1)
     {
-        var w = new NotesWindow(notes, history, null);
-        DevHarness.RenderToPng((FrameworkElement)w.Content, path, 780, 540, ModernUi.BgBrush.Color);
+        var w = new NotesWindow(notes, history, folders, null);
+        w.ViewFolder(folder);
+        for (int i = 0; i < selected; i++) ((ListBoxItem)w._list.Items[i]!).IsSelected = true;
+        DevHarness.RenderToPng((FrameworkElement)w.Content, path, width, height, ModernUi.BgBrush.Color);
     }
+
+    /// <summary>Dev aid: the dialog that asks for a folder's name.</summary>
+    internal static void SnapshotNameDialog(string path) =>
+        DevHarness.RenderToPng((FrameworkElement)NameDialog("새 폴더", "만들기", "", _ => false, out _).Content, path, 360, 170, ModernUi.BgBrush.Color);
 
     /// <summary>
     /// Dev aid (regression check, 2026-12-22): drives a real, off-screen window through switching, filtering, a sync arriving while
     /// editing and closing; an earlier text must never come back and an unsaved edit must never be lost.
     /// </summary>
-    internal static IEnumerable<(string Name, bool Ok, string Detail)> EditCheck(NoteRepository notes, HistoryRepository history)
+    internal static IEnumerable<(string Name, bool Ok, string Detail)> EditCheck(NoteRepository notes, HistoryRepository history, NoteFolders folders)
     {
         var a = notes.Add("A", "old"); var b = notes.Add("B", "b");
-        var w = new NotesWindow(notes, history, null) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
+        var w = new NotesWindow(notes, history, folders, null) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -20000, Top = -20000, ShowActivated = false, ShowInTaskbar = false };
         w.Show();
         void Settle() => w.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
         ListBoxItem? Row(string id) => w._list.Items.OfType<ListBoxItem>().FirstOrDefault(i => ((Note)i.Tag).Id == id);
@@ -164,18 +176,90 @@ internal sealed class NotesWindow : Window
         Go(b.Id);
         yield return Stored("a note deleted elsewhere while being edited is kept", "phone title", "still writing");
 
+        // several selected: the note in the editor stays there, also when a sync refreshes the list
+        notes.SetPinned(a.Id, false);
+        var c1 = notes.Add("C", "c"); notes.SetFolder(c1.Id, "폰 폴더");
+        w.RefreshFromExternal(); Go(a.Id);
+        w._text.Text = "typing in A";
+        Row(b.Id)!.IsSelected = true; Settle();
+        yield return ("selecting a second note keeps the one in the editor", w._currentId == a.Id && w._text.Text == "typing in A" && w.SelectedIds().Count == 2, $"{w.SelectedIds().Count} selected");
+        w.RefreshFromExternal(); Settle();
+        yield return ("a sync keeps the selection and the unsaved edit", w._text.Text == "typing in A" && w.SelectedIds().Order().SequenceEqual(new[] { a.Id, b.Id }.Order()), $"{w.SelectedIds().Count} selected, '{w._text.Text}'");
+        Row(a.Id)!.IsSelected = false; Settle();
+        yield return ("taking the edited note out of the selection saves it and opens the other", w._currentId == b.Id && notes.Get(a.Id)!.Content == "typing in A", $"editor '{w._title.Text}'");
+
+        // deleting: asks first, takes only what it says, and a pending edit does not bring the note back
+        string asked = ""; bool answer = false;
+        w._confirm = (text, _) => { asked = text; return answer; };
+        Go(a.Id); Row(b.Id)!.IsSelected = true; Settle();
+        w._text.Text = "typed before deleting";
+        w.DeleteSelected(); Settle();
+        yield return ("cancelling deletes nothing", notes.List().Count == 3 && asked.Contains("2개"), asked);
+        answer = true;
+        w.DeleteSelected(); Settle();
+        yield return ("the selected notes are deleted, the rest opens", notes.List().Single().Id == c1.Id && w._currentId == c1.Id && w._text.Text == "c", $"editor '{w._title.Text}'");
+        w.SaveCurrent(); w.RefreshFromExternal(); Go(c1.Id);
+        yield return ("the edit does not bring a deleted note back", notes.List().Count == 1, $"{notes.List().Count} notes");
+        w.RestoreDeleted(); Settle();
+        yield return ("restoring brings all of them back with the last edit", notes.List().Count == 3 && notes.Get(a.Id)!.Content == "typed before deleting" && w.SelectedIds().Count == 2, $"{notes.List().Count} notes, {w.SelectedIds().Count} selected");
+
+        // folders: one that came from the phone is offered, the view survives a sync, new notes go into it
+        yield return ("a folder made on another device is in the list", w._view.Items.OfType<ComboBoxItem>().Select(i => (string)i.Content).SequenceEqual(["전체 (3)", "폰 폴더 (1)"]), string.Join(",", w._view.Items.OfType<ComboBoxItem>().Select(i => i.Content)));
+        w._view.SelectedIndex = 1; Settle();
+        yield return ("viewing a folder lists its notes only", w._list.Items.Count == 1 && Row(c1.Id) is not null, $"{w._list.Items.Count} rows");
+        w.NewNote(); w._title.Text = "D"; w.SaveCurrent();
+        string d = w._currentId!;
+        yield return ("a new note goes into the viewed folder", notes.Get(d)!.Folder == "폰 폴더" && w._noteFolderText.Text.StartsWith("폰 폴더", StringComparison.Ordinal), w._noteFolderText.Text);
+        w._text.Text = "unsaved";
+        notes.SetFolder(c1.Id, null); w.RefreshFromExternal(); Settle();
+        yield return ("a sync keeps the viewed folder and the unsaved edit", w._folder == "폰 폴더" && w._list.Items.Count == 1 && w._currentId == d && w._text.Text == "unsaved", $"{w._folder}, {w._list.Items.Count} rows");
+        yield return ("renaming the viewed folder keeps it in view", w.ChangeFolder("폰 폴더", "업무") && w._folder == "업무" && notes.Get(d)!.Folder == "업무" && w._list.Items.Count == 1 && w._text.Text == "unsaved", $"{w._folder}");
+        w.DeleteAll(); Settle();
+        yield return ("deleting all in a folder takes only the listed notes and says so", notes.List().Count == 3 && notes.Get(d)!.Deleted && asked.Contains("폴더: 업무") && asked.Contains("보이지 않는 메모 3개"), asked);
+        yield return ("an emptied folder of this device stays", folders.List().SequenceEqual(["업무"]) && w._list.Items.Count == 0 && w._currentId is null, string.Join(",", folders.List()));
+        w.RestoreDeleted(); Settle();
+        yield return ("and its notes come back into it", notes.Get(d) is { Deleted: false, Folder: "업무", Content: "unsaved" } && w._folder is null, $"{notes.List().Count} notes");
+        Go(a.Id); Row(b.Id)!.IsSelected = true; Settle();
+        w.MoveTo(w.SelectedIds(), "업무"); Settle();
+        yield return ("several notes move at once", notes.List().Count(n => n.Folder == "업무") == 3 && w.SelectedIds().Count == 2 && w._noteFolderText.Text.StartsWith("업무", StringComparison.Ordinal), w._noteFolderText.Text);
+        var menu = w.FolderMenu([a.Id, b.Id]).Items.OfType<MenuItem>().ToList();
+        Go(c1.Id);
+        menu[0].RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent)); Settle();
+        yield return ("the folder menu moves the notes it was opened for", menu.Select(m => (string)m.Header).SequenceEqual(["폴더 없음", "업무", "새 폴더…"]) && notes.Get(a.Id)!.Folder is null && notes.Get(b.Id)!.Folder is null, string.Join(",", menu.Select(m => m.Header)));
+        w.MoveTo([a.Id, b.Id], "업무");
+        yield return ("renaming and removing need a folder in view", !((MenuItem)w.ManageMenu().Items[1]!).IsEnabled, "");
+        w.ViewFolder("업무"); Settle();
+        yield return ("removing a folder keeps its notes and shows all", w.ChangeFolder("업무", null) && w._folder is null && notes.List().Count == 4 && notes.List().All(n => n.Folder is null) && w._list.Items.Count == 4, $"{notes.List().Count} notes");
+
+        // a long title must not push the pin out of the list
+        notes.Update(b.Id, new string('가', 80), new string('나', 300)); w.RefreshFromExternal(); w.UpdateLayout();
+        var pin = ((DockPanel)Row(b.Id)!.Content).Children.OfType<ToggleButton>().Single();
+        double pinRight = pin.TranslatePoint(new System.Windows.Point(pin.ActualWidth, 0), w._list).X;
+        yield return ("the pin of a long note is inside the list", pinRight > 0 && pinRight <= w._list.ActualWidth, $"{pinRight:0} of {w._list.ActualWidth:0}");
+
+        // the smallest window: no button over another or outside
+        (w.Width, w.Height) = (w.MinWidth, w.MinHeight); Settle(); w.UpdateLayout();
+        var root = (FrameworkElement)w.Content;
+        var spots = Descendants(root).OfType<Button>().Where(x => x.IsVisible).Select(x => (Name: x.Content as string ?? "folder", Box: x.TransformToAncestor(root).TransformBounds(new Rect(x.RenderSize)))).ToList();
+        var bad = spots.Where((x, i) => !new Rect(root.RenderSize).Contains(x.Box) || spots.Skip(i + 1).Any(y => Rect.Intersect(x.Box, y.Box) is { IsEmpty: false, Width: > 0.5, Height: > 0.5 })).Select(x => x.Name).ToList();
+        yield return ("buttons fit the smallest window", spots.Count >= 9 && bad.Count == 0 && w._list.ActualHeight >= 60, $"{spots.Count} buttons, bad: {string.Join(",", bad)}, list {w._list.ActualHeight:0}");
+
         w.RefreshFromExternal(); Go(a.Id);
         w._text.Text = "last words";
         w.Close();
         yield return Stored("closing the window saves the edit", "phone title", "last words");
     }
 
-    private NotesWindow(NoteRepository notes, HistoryRepository history, NotesSyncHost? sync)
+    private static IEnumerable<DependencyObject> Descendants(DependencyObject d) =>
+        Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(d)).Select(i => VisualTreeHelper.GetChild(d, i)).SelectMany(c => Descendants(c).Prepend(c));
+
+    private NotesWindow(NoteRepository notes, HistoryRepository history, NoteFolders folders, NotesSyncHost? sync)
     {
-        _notes = notes; _history = history; _sync = sync;
-        ModernUi.ConfigureWindow(this, "M-DeskCal 메모", 780, 540, topmost: false);
+        _notes = notes; _history = history; _folders = folders; _sync = sync;
+        _confirm = (text, title) => MessageBox.Show(this, text, title, MessageBoxButton.OKCancel, MessageBoxImage.Warning, MessageBoxResult.Cancel) == MessageBoxResult.OK;
+        ModernUi.ConfigureWindow(this, "M-DeskCal 메모", 780, 600, topmost: false);
         ModernUi.ApplyFlatComboBoxStyle(Resources);
-        MinWidth = 580; MinHeight = 380;
+        MinWidth = 580; MinHeight = 480;
 
         _syncIcon = new Path
         {
@@ -200,33 +284,51 @@ internal sealed class NotesWindow : Window
         var filterWrap = WithPlaceholder(_filter, "메모 검색…");
         filterWrap.Margin = new Thickness(0, 0, 0, 8);
 
+        AutomationProperties.SetName(_view, "볼 폴더");
+        AutomationProperties.SetName(_filter, "메모 검색");
+        AutomationProperties.SetName(_list, "메모 목록");
+        var manage = ModernUi.SecondaryBtn("폴더 ▾", (s, _) => OpenMenu((Button)s, ManageMenu()));
+        AutomationProperties.SetName(manage, "폴더 관리");
+        manage.ToolTip = "메모를 나눠 담는 폴더를 만들고 고칩니다 (동기화 설정의 '메모 폴더'와는 다릅니다)";
+        manage.Margin = new Thickness(6, 0, 0, 0); manage.Padding = new Thickness(10, 6, 10, 6);
+        var viewRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        DockPanel.SetDock(manage, Dock.Right);
+        viewRow.Children.Add(manage); viewRow.Children.Add(_view);
+
+        ScrollViewer.SetHorizontalScrollBarVisibility(_list, ScrollBarVisibility.Disabled);      // long titles end in "…" and the pins stay in view
+        _move = ModernUi.SecondaryBtn("폴더 이동 ▾", (s, _) => OpenMenu((Button)s, FolderMenu(SelectedIds())));
+        _deleteSelected = ModernUi.SecondaryBtn("선택 삭제", (_, _) => DeleteSelected());
+        _deleteAll = ModernUi.SecondaryBtn("전체 삭제", (_, _) => DeleteAll());
         var left = new DockPanel { Margin = new Thickness(0, 0, 12, 0), Width = 240 };
-        var leftButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-        leftButtons.Children.Add(ModernUi.PrimaryBtn("새 메모", (_, _) => NewNote()));
-        leftButtons.Children.Add(ModernUi.SecondaryBtn("삭제", (_, _) => DeleteCurrent()));
-        DockPanel.SetDock(filterWrap, Dock.Top); DockPanel.SetDock(leftButtons, Dock.Bottom);
-        left.Children.Add(filterWrap); left.Children.Add(leftButtons); left.Children.Add(_list);
+        foreach (var e in new UIElement[] { viewRow, filterWrap }) { DockPanel.SetDock(e, Dock.Top); left.Children.Add(e); }
+        foreach (var e in new UIElement[] { ButtonRow(_deleteSelected, _deleteAll), ButtonRow(ModernUi.PrimaryBtn("새 메모", (_, _) => NewNote()), _move), _count }) { DockPanel.SetDock(e, Dock.Bottom); left.Children.Add(e); }
+        left.Children.Add(_list);
 
         var top = new DockPanel();
-        DockPanel.SetDock(_color, Dock.Right);
-        _color.Margin = new Thickness(8, 0, 0, 0);
         var titleWrap = WithPlaceholder(_title, "제목");
         DockPanel.SetDock(_pin, Dock.Right);
         _pin.Margin = new Thickness(8, 0, 0, 0);
-        top.Children.Add(_pin); top.Children.Add(_color); top.Children.Add(titleWrap);
+        top.Children.Add(_pin); top.Children.Add(titleWrap);
+
+        _noteFolder = ModernUi.SecondaryBtn("", (s, _) => OpenMenu((Button)s, FolderMenu([_currentId!], check: true)));
+        _noteFolder.Content = _noteFolderText;
+        _noteFolder.ToolTip = "이 메모를 담을 폴더";
+        _noteFolder.Padding = new Thickness(12, 6, 12, 6); _noteFolder.MaxWidth = 170;
+        AutomationProperties.SetName(_color, "메모 색");
+        var props = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
+        props.Children.Add(_noteFolder); props.Children.Add(_color);
 
         var textWrap = WithPlaceholder(_text, "내용을 입력하세요…", new Thickness(11, 9, 11, 0), VerticalAlignment.Top);
         textWrap.Margin = new Thickness(0, 8, 0, 0);
 
-        var bottom = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 8, 0, 0) };
-        bottom.Children.Add(ModernUi.SecondaryBtn("저장 (Ctrl+S)", (_, _) => SaveCurrent(announce: true)));
-        bottom.Children.Add(ModernUi.SecondaryBtn("이력 보기…", (_, _) => ShowHistory()));
-        bottom.Children.Add(ModernUi.SecondaryBtn("삭제한 메모 되살리기", (_, _) => RestoreDeleted()));
-        bottom.Children.Add(_status);
+        var bottom = ButtonRow(ModernUi.SecondaryBtn("저장 (Ctrl+S)", (_, _) => SaveCurrent(announce: true)),
+                               ModernUi.SecondaryBtn("이력 보기…", (_, _) => ShowHistory()),
+                               ModernUi.SecondaryBtn("삭제한 메모 되살리기", (_, _) => RestoreDeleted()));
 
         var right = new DockPanel();
-        DockPanel.SetDock(top, Dock.Top); DockPanel.SetDock(bottom, Dock.Bottom);
-        right.Children.Add(top); right.Children.Add(bottom); right.Children.Add(textWrap);
+        foreach (var e in new UIElement[] { top, props }) { DockPanel.SetDock(e, Dock.Top); right.Children.Add(e); }
+        foreach (var e in new UIElement[] { bottom, _status }) { DockPanel.SetDock(e, Dock.Bottom); right.Children.Add(e); }
+        right.Children.Add(textWrap);
 
         var body = new DockPanel { Margin = new Thickness(16, 14, 16, 14) };
         DockPanel.SetDock(left, Dock.Left);
@@ -235,33 +337,48 @@ internal sealed class NotesWindow : Window
         var headerRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         headerRight.Children.Add(_syncNote);
         headerRight.Children.Add(_syncBtn);
-        var header = ModernUi.Header(ModernUi.Icons.StickyNote, "메모", "날짜와 상관없이 적어두는 노트 · Git 동기화로 모바일(M-MobileCal)과 연동", right: headerRight);
-        var root = new DockPanel();
+        var header = ModernUi.Header(ModernUi.Icons.StickyNote, "메모", "날짜와 상관없이 적어두는 노트 · Git 동기화로 휴대폰 메모 앱(M-MobileMemo)과 연동", right: headerRight);
+        var root = new DockPanel { Background = ModernUi.BgBrush };
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
         root.Children.Add(body);
         Content = root;
         if (_sync?.IsRunning() == true) SetSyncRunning(true);
 
-        _filter.TextChanged += (_, _) => Reload(_currentId);
+        _filter.TextChanged += (_, _) => Reload();
+        _view.SelectionChanged += (_, _) => { if (!_loading) ViewFolder((_view.SelectedItem as ComboBoxItem)?.Tag as string); };
         _list.SelectionChanged += (_, _) =>
         {
             if (_loading) return;
+            UpdateButtons();
+            if (_currentId is not null && SelectedIds().Contains(_currentId)) return;      // others were added or taken away: the editor keeps its note
             SaveCurrent(reload: false);     // reloading here would put the selection back on the note being left
-            Load(_list.SelectedItem is ListBoxItem { Tag: Note n } && _notes.Get(n.Id) is { Deleted: false } stored ? stored : null);      // the row may be older than the database
+            LoadSelected();
         };
+        _list.KeyDown += (_, e) => { if (e.Key == Key.Delete) { e.Handled = true; DeleteSelected(); } };
         _color.SelectionChanged += (_, _) =>
         {
             if (_loading || _currentId is null) return;
             _notes.SetColor(_currentId, (_color.SelectedItem as ComboBoxItem)?.Tag as string);
-            Reload(_currentId);
+            Reload();
         };
         _pin.Click += (_, _) => { if (_currentId is not null) SetPinned(_currentId, _pin.IsChecked == true); };
         Closing += (_, _) => SaveCurrent();
         PreviewKeyDown += (_, e) => { if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; SaveCurrent(announce: true); } };
 
-        Reload(null);
-        if (_list.Items.Count > 0) _list.SelectedIndex = 0; else Load(null);
+        Reload();
+        LoadSelectedOrFirst();
+    }
+
+    /// <summary>Asks before deleting: the text, the title of the dialog, and whether the user agreed (cancel is the default button).</summary>
+    private Func<string, string, bool> _confirm;
+
+    /// <summary>Buttons side by side that go on to the next line when the window is narrow.</summary>
+    private static WrapPanel ButtonRow(params Button[] buttons)
+    {
+        var row = new WrapPanel();
+        foreach (var b in buttons) { b.Margin = new Thickness(0, 8, 8, 0); row.Children.Add(b); }
+        return row;
     }
 
     private Border BuildSyncButton()
@@ -366,7 +483,103 @@ internal sealed class NotesWindow : Window
     private void SetPinned(string id, bool pinned)
     {
         _notes.SetPinned(id, pinned);
-        Reload(_currentId);
+        Reload();
+    }
+
+    // ---- folders ----------------------------------------------------------------------
+
+    /// <summary>List only this folder's notes; null = all. As with the search, the note in the editor stays there.</summary>
+    private void ViewFolder(string? folder) { _folder = folder; Reload(); }
+
+    private void MoveTo(IReadOnlyList<string> ids, string? folder)
+    {
+        _notes.SetFolder(ids, folder);
+        Reload();
+    }
+
+    /// <summary>Rename a folder or (null) remove it; a view of it follows the new name or goes back to all notes.</summary>
+    private bool ChangeFolder(string name, string? newName)
+    {
+        if (!_folders.Change(name, newName)) return false;
+        if (_folder == name) _folder = newName is null ? null : NoteFolders.Clean(newName);
+        Reload();
+        return true;
+    }
+
+    private static void OpenMenu(Button button, ContextMenu menu)
+    {
+        menu.PlacementTarget = button;
+        menu.Placement = PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    private ContextMenu ManageMenu()
+    {
+        var menu = ModernUi.CreateModernContextMenu();
+        menu.Items.Add(ModernUi.MenuEntry("새 폴더…", ModernUi.Icons.Plus, () =>
+        {
+            if (AskName("새 폴더", "만들기", "", _folders.Add) is { } name) ViewFolder(name);
+        }));
+        // a viewed folder may be gone (another device took its last note away)
+        string? folder = _folder is not null && _folders.List().Contains(_folder) ? _folder : null;
+        var rename = ModernUi.MenuEntry("이름 바꾸기…", ModernUi.Icons.Edit, () => AskName("이름 바꾸기", "바꾸기", folder!, n => ChangeFolder(folder!, n)));
+        var delete = ModernUi.MenuEntry("폴더 삭제…", ModernUi.Icons.Trash, () =>
+        {
+            if (_confirm($"'{folder}' 폴더를 지울까요?\n\n안의 메모는 지워지지 않고 '폴더 없음'이 됩니다.", "폴더 삭제")) ChangeFolder(folder!, null);
+        }, isDanger: true);
+        foreach (var m in new[] { rename, delete })
+        {
+            if (folder is null) { m.IsEnabled = false; m.Opacity = 0.45; m.ToolTip = "위 목록에서 폴더를 먼저 고르세요"; ToolTipService.SetShowOnDisabled(m, true); }
+            menu.Items.Add(m);
+        }
+        return menu;
+    }
+
+    /// <summary>The folders these notes can move to, with "none" and a new one. A sync may change the selection meanwhile, not the notes that move.</summary>
+    // shortcut: the menu does not scroll, so some 25 folders fit on a screen; give the menu's template a ScrollViewer if someone has more
+    private ContextMenu FolderMenu(IReadOnlyList<string> ids, bool check = false)
+    {
+        string? current = check ? _notes.Get(ids[0])?.Folder : null;
+        var menu = ModernUi.CreateModernContextMenu();
+        menu.Items.Add(ModernUi.MenuEntry("폴더 없음", null, () => MoveTo(ids, null), check && current is null));
+        foreach (string f in _folders.List()) menu.Items.Add(ModernUi.MenuEntry(f, null, () => MoveTo(ids, f), check && f == current));
+        menu.Items.Add(ModernUi.MenuDivider());
+        menu.Items.Add(ModernUi.MenuEntry("새 폴더…", ModernUi.Icons.Plus, () =>
+        {
+            // as on the phone, typing the name of a folder that is there chooses it
+            if (AskName("새 폴더", "만들기", "", n => _folders.Add(n) || _folders.List().Contains(NoteFolders.Clean(n))) is { } name) MoveTo(ids, name);
+        }));
+        return menu;
+    }
+
+    /// <summary>Ask for a folder's name until <paramref name="accept"/> takes it.</summary>
+    /// <returns>The accepted name, or null when the user cancelled.</returns>
+    private string? AskName(string title, string ok, string initial, Func<string, bool> accept)
+    {
+        var win = NameDialog(title, ok, initial, accept, out var box);
+        win.Owner = this; win.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+        return win.ShowDialog() == true ? NoteFolders.Clean(box.Text) : null;
+    }
+
+    private static Window NameDialog(string title, string ok, string initial, Func<string, bool> accept, out TextBox box)
+    {
+        var win = Dlg.Create(title, 360, 200, topmost: false);
+        win.ResizeMode = ResizeMode.NoResize;
+        var name = box = new TextBox { Text = initial, MaxLength = NoteFolders.MaxNameLength };
+        AutomationProperties.SetName(name, "폴더 이름");
+        var error = new TextBlock { Foreground = ModernUi.DangerBrush, FontSize = 11.5, Margin = new Thickness(2, 5, 0, 0) };
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
+        name.TextChanged += (_, _) => error.Text = "";
+        var buttons = ButtonRow(ModernUi.PrimaryBtn(ok, (_, _) =>
+        {
+            if (accept(name.Text)) win.DialogResult = true;
+            else error.Text = "이름이 비었거나 이미 있는 폴더입니다.";
+        }, isDefault: true), ModernUi.SecondaryBtn("취소", (_, _) => { }, isCancel: true));
+        var panel = new StackPanel();
+        foreach (var e in new UIElement[] { ModernUi.FieldLabel("폴더 이름"), name, error, buttons }) panel.Children.Add(e);
+        win.Content = new Border { Background = ModernUi.BgBrush, Padding = new Thickness(16), Child = panel };
+        win.Loaded += (_, _) => { name.Focus(); name.SelectAll(); };
+        return win;
     }
 
     /// <summary>The "show on the calendar" pin: an outline when off, filled in the accent colour when on.</summary>
@@ -405,6 +618,28 @@ internal sealed class NotesWindow : Window
         return btn;
     }
 
+    /// <summary>Selected rows stay plainly coloured while the focus is on a button: "선택 삭제" takes them.</summary>
+    private static readonly ControlTemplate RowTemplate = MakeRowTemplate();
+
+    private static ControlTemplate MakeRowTemplate()
+    {
+        var bd = new FrameworkElementFactory(typeof(Border), "bd");
+        bd.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        bd.SetValue(Border.BorderBrushProperty, Brushes.Transparent);
+        bd.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
+        bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(System.Windows.Controls.Control.PaddingProperty));
+        bd.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        var tpl = new ControlTemplate(typeof(ListBoxItem)) { VisualTree = bd };
+        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, ModernUi.HoverBrush, "bd"));
+        var selected = new Trigger { Property = ListBoxItem.IsSelectedProperty, Value = true };
+        selected.Setters.Add(new Setter(Border.BackgroundProperty, ModernUi.AccentSoftBrush, "bd"));
+        selected.Setters.Add(new Setter(Border.BorderBrushProperty, ModernUi.AccentBorderBrush, "bd"));
+        tpl.Triggers.Add(hover); tpl.Triggers.Add(selected);
+        return tpl;
+    }
+
     private static ControlTemplate MultilineTextBoxTemplate()
     {
         var bd = new FrameworkElementFactory(typeof(Border), "bd");
@@ -430,31 +665,80 @@ internal sealed class NotesWindow : Window
     private void RefreshFromExternal()
     {
         bool hasUnsaved = _currentId is not null && (_title.Text != _loadedTitle || _text.Text != _loadedText);
-        Reload(_currentId);
+        Reload();
         if (hasUnsaved) return;
         if (_currentId is not null && _notes.Get(_currentId) is { Deleted: false } current)
             Load(current);
-        else
-        {
-            _currentId = null;
-            if (_list.Items.Count > 0) _list.SelectedIndex = 0;
-            else Load(null);
-        }
+        else LoadSelectedOrFirst();
     }
 
-    private void Reload(string? select)
+    private IReadOnlyList<string> SelectedIds() => [.. _list.SelectedItems.OfType<ListBoxItem>().Select(i => ((Note)i.Tag).Id)];
+
+    /// <summary>Fill the list again and select these notes; without any, those that were selected and the one in the editor.</summary>
+    private void Reload(params IReadOnlyCollection<string> select)
     {
         _loading = true;
+        if (select.Count == 0) select = _currentId is null ? SelectedIds() : [.. SelectedIds(), _currentId];
         string q = _filter.Text.Trim();
+        var all = _notes.List();
+        FillFolders(all);
+        if (all.FirstOrDefault(n => n.Id == _currentId) is { } current) { _pin.IsChecked = current.Pinned; ShowNoteFolder(current.Folder); }
         _list.Items.Clear();
-        foreach (var n in _notes.List().Where(n => q.Length == 0 || (n.Title + "\n" + n.Content).Contains(q, StringComparison.OrdinalIgnoreCase)))
+        foreach (var n in all.Where(n => (_folder is null || n.Folder == _folder) && (q.Length == 0 || (n.Title + "\n" + n.Content).Contains(q, StringComparison.OrdinalIgnoreCase))))
         {
-            if (n.Id == _currentId) _pin.IsChecked = n.Pinned;
-            var item = new ListBoxItem { Content = Row(n), Tag = n };
+            var item = new ListBoxItem { Template = RowTemplate };
+            SetRow(item, n);
             _list.Items.Add(item);
-            if (n.Id == select) item.IsSelected = true;
+            if (select.Contains(n.Id)) item.IsSelected = true;
         }
         _loading = false;
+        UpdateButtons();
+    }
+
+    /// <summary>The folders to view, with how many notes each holds. The one in view stays listed even when a sync took its last note away.</summary>
+    private void FillFolders(IReadOnlyList<Note> all)
+    {
+        var folders = _folders.List().ToList();
+        if (_folder is not null && !folders.Contains(_folder)) folders.Add(_folder);
+        List<(string? Folder, string Text)> items = [(null, $"전체 ({all.Count})"), .. folders.Select(f => ((string?)f, $"{f} ({all.Count(n => n.Folder == f)})"))];
+        if (!_view.Items.OfType<ComboBoxItem>().Select(i => (string)i.Content).SequenceEqual(items.Select(i => i.Text)))      // unchanged: an open list stays open
+        {
+            _view.Items.Clear();
+            foreach (var (folder, text) in items) _view.Items.Add(new ComboBoxItem { Content = text, Tag = folder });
+        }
+        _view.SelectedIndex = items.FindIndex(i => i.Folder == _folder);
+    }
+
+    private void ShowNoteFolder(string? folder)
+    {
+        _noteFolderText.Text = (folder ?? "폴더 없음") + " ▾";
+        AutomationProperties.SetName(_noteFolder, "이 메모의 폴더: " + (folder ?? "없음"));
+    }
+
+    private void UpdateButtons()
+    {
+        int selected = _list.SelectedItems.Count, listed = _list.Items.Count;
+        _move.IsEnabled = _deleteSelected.IsEnabled = selected > 0;
+        _deleteAll.IsEnabled = listed > 0;
+        _count.Text = selected > 1 ? $"{listed}개 중 {selected}개 선택" : listed == 0 ? "메모 없음" : $"{listed}개 · Ctrl·Shift+클릭으로 여러 개 선택";
+    }
+
+    private void SetRow(ListBoxItem item, Note n)
+    {
+        (item.Content, item.Tag) = (Row(n), n);
+        AutomationProperties.SetName(item, n.Title.Length > 0 ? n.Title : "(제목 없음)");
+    }
+
+    private void LoadSelected() =>
+        Load(_list.SelectedItem is ListBoxItem { Tag: Note n } && _notes.Get(n.Id) is { Deleted: false } stored ? stored : null);      // the row may be older than the database
+
+    /// <summary>Put a listed note in the editor in place of one that is gone; what was typed there is not saved.</summary>
+    private void LoadSelectedOrFirst()
+    {
+        _loading = true;
+        if (_list.SelectedItem is null && _list.Items.Count > 0) _list.SelectedIndex = 0;
+        LoadSelected();
+        UpdateButtons();
     }
 
     private DockPanel Row(Note n)
@@ -484,10 +768,11 @@ internal sealed class NotesWindow : Window
         _currentId = n?.Id;
         _loadedTitle = _title.Text = n?.Title ?? "";
         _loadedText = _text.Text = n?.Content ?? "";
-        _title.IsEnabled = _text.IsEnabled = _color.IsEnabled = _pin.IsEnabled = n is not null;
+        _title.IsEnabled = _text.IsEnabled = _color.IsEnabled = _pin.IsEnabled = _noteFolder.IsEnabled = n is not null;
+        ShowNoteFolder(n?.Folder);
         _pin.IsChecked = n?.Pinned ?? false;
         _color.SelectedIndex = Math.Max(0, _color.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => string.Equals(i.Tag as string, n?.Color, StringComparison.OrdinalIgnoreCase)) + 1);
-        _status.Text = n is null ? "  메모를 고르거나 '새 메모'를 누르세요." : "";
+        _status.Text = n is null ? "메모를 고르거나 '새 메모'를 누르세요." : "";
         _loading = false;
     }
 
@@ -495,7 +780,7 @@ internal sealed class NotesWindow : Window
     {
         if (_currentId is null) return;
         bool titleEdited = _title.Text != _loadedTitle, textEdited = _text.Text != _loadedText;
-        if (!titleEdited && !textEdited) { if (announce) _status.Text = "  변경 사항 없음"; return; }
+        if (!titleEdited && !textEdited) { if (announce) _status.Text = "변경 사항 없음"; return; }
         if (_notes.Get(_currentId) is not { } stored) return;
         if (stored.Deleted) _notes.Undelete(_currentId);      // deleted on another device meanwhile: a note being edited is kept, as in a sync
         // the part not edited here may have changed meanwhile (sync): take the stored one, not what was loaded earlier
@@ -503,10 +788,10 @@ internal sealed class NotesWindow : Window
         if (!textEdited) _text.Text = stored.Content;
         _notes.Update(_currentId, titleEdited ? _title.Text.Trim() : stored.Title, _text.Text);
         _loadedTitle = _title.Text; _loadedText = _text.Text;
-        _status.Text = "  저장됨 " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
-        if (reload) Reload(_currentId);
+        _status.Text = "저장됨 " + DateTime.Now.ToString("HH:mm:ss", CultureInfo.InvariantCulture);
+        if (reload) Reload();
         else if (_list.Items.OfType<ListBoxItem>().FirstOrDefault(i => i.Tag is Note n && n.Id == _currentId) is { } item && _notes.Get(_currentId) is { } saved)
-            (item.Content, item.Tag) = (Row(saved), saved);
+            SetRow(item, saved);
     }
 
     private void NewNote()
@@ -514,34 +799,61 @@ internal sealed class NotesWindow : Window
         SaveCurrent();
         _filter.Text = "";
         var n = _notes.Add("", "");
+        _notes.SetFolder(n.Id, _folder);
         Reload(n.Id);
-        Load(n);
+        Load(_notes.Get(n.Id));
         _title.Focus();
     }
 
-    private void DeleteCurrent()
+    private const string DeleteNote = "\n\n'삭제한 메모 되살리기'로 되돌릴 수 있습니다(앱을 끄기 전까지).\n동기화를 쓰면 다른 기기에서도 지워집니다.";
+
+    private void DeleteSelected()
     {
-        if (_currentId is null) return;
-        var title = _title.Text.Trim().Length > 0 ? _title.Text.Trim() : "(제목 없음)";
-        if (MessageBox.Show(this, $"'{title}' 메모를 삭제할까요?\n('삭제한 메모 되살리기'로 되돌릴 수 있습니다.)", "메모 삭제", MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
-        SaveCurrent(reload: false);
-        _lastDeleted = _currentId;
-        _notes.SoftDelete(_currentId);
-        _currentId = null;
-        Reload(null);
-        if (_list.Items.Count > 0) _list.SelectedIndex = 0; else Load(null);
+        SaveCurrent(reload: false);      // so that restoring brings back what was typed last, and nothing is left to save into a deleted note
+        var ids = SelectedIds();
+        if (ids.Count == 0) return;
+        string what = ids.Count > 1 ? $"선택한 메모 {ids.Count}개를" : $"'{(_notes.Get(ids[0])?.Title is { Length: > 0 } t ? t : "(제목 없음)")}' 메모를";
+        if (_confirm($"{what} 삭제할까요?{DeleteNote}", "선택 삭제")) Delete(ids);
     }
 
-    private static string? _lastDeleted;
+    /// <summary>Delete the notes the list shows: not those a folder or the search leaves out, which the question says.</summary>
+    private void DeleteAll()
+    {
+        SaveCurrent(reload: false);
+        var ids = _list.Items.OfType<ListBoxItem>().Select(i => ((Note)i.Tag).Id).ToList();
+        if (ids.Count == 0) return;
+        int others = _notes.List().Count(n => !ids.Contains(n.Id));
+        string q = _filter.Text.Trim(), text = $"지금 목록에 보이는 메모 {ids.Count}개를 모두 삭제할까요?\n";
+        if (_folder is not null) text += $"\n· 폴더: {_folder}";
+        if (q.Length > 0) text += $"\n· 검색: {q}";
+        text += others > 0 ? $"\n· 목록에 보이지 않는 메모 {others}개는 지우지 않습니다." : "\n· 저장된 메모 전부입니다.";
+        if (_confirm(text + DeleteNote, "전체 삭제")) Delete(ids);
+    }
+
+    private void Delete(IReadOnlyList<string> ids)
+    {
+        var deleted = _notes.SoftDelete(ids);
+        if (deleted.Count > 0) _deleted.Push(deleted);
+        if (_currentId is not null && ids.Contains(_currentId)) _currentId = null;
+        Reload();
+        if (_currentId is null) LoadSelectedOrFirst();
+        _status.Text = $"메모 {deleted.Count}개를 삭제했습니다.";
+    }
+
+    /// <summary>What was deleted here since the program started, one entry per deletion.</summary>
+    private static readonly Stack<IReadOnlyList<string>> _deleted = new();
 
     private void RestoreDeleted()
     {
-        if (_lastDeleted is null || !_notes.Undelete(_lastDeleted)) { MessageBox.Show(this, "이 창에서 삭제한 메모가 없습니다.", "메모"); return; }
-        string id = _lastDeleted; _lastDeleted = null;
+        IReadOnlyList<string> back = [];
+        while (back.Count == 0 && _deleted.TryPop(out var ids)) back = _notes.Undelete(ids);      // a sync may have brought some back already
+        if (back.Count == 0) { MessageBox.Show(this, "이 창에서 삭제한 메모가 없습니다.", "메모"); return; }
         SaveCurrent();
         _filter.Text = "";
-        Reload(id);
-        Load(_notes.Get(id));
+        _folder = null;
+        Reload(back);
+        Load(_notes.Get(back[0]));
+        _status.Text = $"메모 {back.Count}개를 되살렸습니다.";
     }
 
     private void ShowHistory()
@@ -571,7 +883,7 @@ internal sealed class NotesWindow : Window
         {
             if (list.SelectedItem is not StackPanel { Tag: HistoryEntry h }) { MessageBox.Show(win, "복원할 이전 내용을 고르세요.", "이력"); return; }
             if (_notes.RestoreFromHistory(h.Id) is null) return;
-            Reload(id); Load(_notes.Get(id)); Fill();
+            Reload(); Load(_notes.Get(id)); Fill();
         });
         var close = new Button { Content = "닫기", Padding = new Thickness(12, 5, 12, 5), IsCancel = true };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
