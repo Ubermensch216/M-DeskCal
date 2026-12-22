@@ -385,7 +385,7 @@ public class BoardSettingsStoreTests
         Assert.Equal(DisplayMode.FixedMonth, s.Mode);
         Assert.Equal(DayOfWeek.Sunday, s.FirstDayOfWeek);
         Assert.Equal(15, s.FontSize);
-        Assert.Equal(0.6, s.BackgroundOpacity);
+        Assert.Equal(new BoardSettings().BackgroundOpacity, s.BackgroundOpacity);
         Assert.Equal(1.0, s.NoteOpacity);
         Assert.Equal(8, s.MaxRows);
         Assert.False(s.ShowWeekNumbers);

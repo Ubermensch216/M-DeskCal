@@ -7,6 +7,13 @@
         ShowInTaskbar="False" ResizeMode="NoResize" ShowActivated="False" AllowDrop="True"
         UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
     <Window.Resources>
+        <!-- the board's colours; Render replaces them with the ones for the current settings (BoardPalette) -->
+        <SolidColorBrush x:Key="BoardText" Color="#F3F6FA"/>
+        <SolidColorBrush x:Key="BoardMuted" Color="#CACED3"/>
+        <SolidColorBrush x:Key="BoardLink" Color="#A9CBFF"/>
+        <SolidColorBrush x:Key="BoardSoft" Color="#14F3F6FA"/>
+        <SolidColorBrush x:Key="BoardHover" Color="#24F3F6FA"/>
+        <SolidColorBrush x:Key="BoardControl" Color="#66F3F6FA"/>
         <!-- header icon buttons: one size, one hover/pressed state layer -->
         <Style x:Key="NavBtn" TargetType="Border">
             <Setter Property="MinWidth" Value="28"/>
@@ -18,10 +25,7 @@
             <Setter Property="Background" Value="#01FFFFFF"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#24FFFFFF"/>
-                </Trigger>
-                <Trigger Property="IsEnabled" Value="False">
-                    <Setter Property="Background" Value="#01FFFFFF"/>
+                    <Setter Property="Background" Value="{DynamicResource BoardHover}"/>
                 </Trigger>
             </Style.Triggers>
         </Style>
@@ -37,6 +41,7 @@
       <Grid>
         <!-- optional background photo (see ApplySkin) -->
         <Border x:Name="SkinLayer" CornerRadius="13" IsHitTestVisible="False" Visibility="Collapsed"/>
+        <Border x:Name="SkinShade" CornerRadius="13" IsHitTestVisible="False" Visibility="Collapsed"/>
         <!-- the memo panel's column (left or right) and the calendar, side by side on the one background; they share the heights of the title and weekday rows -->
         <Grid Grid.IsSharedSizeScope="True">
         <Grid.ColumnDefinitions>
@@ -67,28 +72,28 @@
                             Background="#442F8CFF" BorderBrush="#996EA8FF" BorderThickness="1"
                             Cursor="Hand" MouseLeftButtonDown="TopicFilterBadge_Click"
                             ToolTip="클릭하여 주제 필터 해제">
-                        <TextBlock x:Name="TopicFilterText" Foreground="White" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="TopicFilterText" Foreground="{DynamicResource BoardText}" FontSize="11.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </Border>
                 </StackPanel>
                 <Border x:Name="ChatPromptBar" Grid.Column="1" HorizontalAlignment="Center" VerticalAlignment="Center"
                         MinWidth="96" MaxWidth="430" Margin="10,0,10,0" Padding="10,4"
-                        CornerRadius="14" Background="#24FFFFFF" BorderBrush="#44FFFFFF" BorderThickness="1"
+                        CornerRadius="14" Background="{DynamicResource BoardSoft}" BorderBrush="{DynamicResource BoardControl}" BorderThickness="1"
                         Cursor="Hand" MouseLeftButtonDown="ChatPrompt_MouseDown"
                         ToolTip="더블 클릭하여 캘린더 채팅 프롬프트 입력 (Enter 전송) · 여러 줄 글이나 캡처 이미지를 붙여넣으면 채팅 창에서 일정을 추출합니다">
                     <DockPanel>
                         <Path DockPanel.Dock="Left" Width="14" Height="14" Stretch="Uniform"
-                              VerticalAlignment="Center" Fill="#FF7EB6FF"
+                              VerticalAlignment="Center" Fill="{DynamicResource BoardLink}"
                               Data="M12 3l1.5 4.5L18 9l-4.5 1.5L12 15l-1.5-4.5L6 9l4.5-1.5L12 3zM5 17l.9 2.1L8 20l-2.1.9L5 23l-.9-2.1L2 20l2.1-.9L5 17z"/>
                         <TextBlock x:Name="ChatPromptTitle" DockPanel.Dock="Left" Text="캘린더 채팅"
-                                   FontSize="12" FontWeight="SemiBold" Foreground="#FFEAF2FF"
+                                   FontSize="12" FontWeight="SemiBold" Foreground="{DynamicResource BoardText}"
                                    VerticalAlignment="Center" Margin="6,0,8,0"/>
                         <Grid VerticalAlignment="Center">
                             <TextBlock x:Name="ChatPromptPlaceholder" Text="더블 클릭해 질문·일정 입력…"
-                                       FontSize="11.5" Foreground="#99FFFFFF" VerticalAlignment="Center"
+                                       FontSize="11.5" Foreground="{DynamicResource BoardMuted}" VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis"/>
                             <TextBox x:Name="ChatPromptBox" Visibility="Collapsed"
                                      Background="Transparent" BorderThickness="0" Padding="0"
-                                     Foreground="White" CaretBrush="White" FontSize="12"
+                                     Foreground="{DynamicResource BoardText}" CaretBrush="{DynamicResource BoardText}" FontSize="12"
                                      VerticalAlignment="Center" MinWidth="120"
                                      PreviewKeyDown="ChatPromptBox_KeyDown"
                                      LostKeyboardFocus="ChatPromptBox_LostFocus"/>
@@ -99,14 +104,14 @@
                     <!-- Compact sync result indicator: icons and numbers only -->
                     <Border x:Name="SyncResultBadge" Visibility="Collapsed" CornerRadius="10"
                             Padding="7,3" Margin="0,0,4,0" VerticalAlignment="Center"
-                            BorderBrush="#44FFFFFF" BorderThickness="1"
+                            BorderBrush="{DynamicResource BoardControl}" BorderThickness="1"
                             Cursor="Hand" MouseLeftButtonDown="SyncResult_Click">
                         <Border.Style>
                             <Style TargetType="Border">
-                                <Setter Property="Background" Value="#24FFFFFF"/>
+                                <Setter Property="Background" Value="{DynamicResource BoardHover}"/>
                                 <Style.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter Property="Background" Value="#38FFFFFF"/>
+                                        <Setter Property="Background" Value="{DynamicResource BoardControl}"/>
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -122,7 +127,7 @@
                                 <Setter Property="Background" Value="#01FFFFFF"/>
                                 <Style.Triggers>
                                     <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter Property="Background" Value="#24FFFFFF"/>
+                                        <Setter Property="Background" Value="{DynamicResource BoardHover}"/>
                                     </Trigger>
                                 </Style.Triggers>
                             </Style>
@@ -143,7 +148,7 @@
                         <TextBlock x:Name="PrevText" Text="&#xE76B;" Style="{StaticResource NavGlyph}"/>
                     </Border>
                     <Border x:Name="TodayBtn" Style="{StaticResource NavBtn}" Padding="11,0" Margin="2,0"
-                            BorderBrush="#44FFFFFF" BorderThickness="1" CornerRadius="13"
+                            BorderBrush="{DynamicResource BoardControl}" BorderThickness="1" CornerRadius="13"
                             MouseLeftButtonDown="Today_Click" ToolTip="오늘로 이동">
                         <TextBlock x:Name="TodayText" Text="오늘" FontSize="12.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
                     </Border>

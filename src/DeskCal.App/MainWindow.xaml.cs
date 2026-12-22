@@ -60,6 +60,8 @@ public partial class MainWindow : Window
 
     private static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol");
 
+    private BoardPalette _palette = UiColors.Palette(new BoardSettings());
+
     private int _renderSuspend;
     private bool _renderPending;
 
@@ -149,11 +151,9 @@ public partial class MainWindow : Window
     private Rgb BehindNotes()
     {
         var s = _settings;
-        static Rgb Solid(Color c) => new(c.R, c.G, c.B);
         // shortcut: the wallpaper is taken to be dark under light calendar text and light under dark text, as that is how the text is chosen; read it if that is not enough
-        var text = Solid(UiColors.Parse(s.TextColor, Colors.White));
-        var wallpaper = text.Contrast(NotePanel.DarkInk) > text.Contrast(NotePanel.LightInk) ? new Rgb(0x30, 0x30, 0x30) : new Rgb(0xD8, 0xD8, 0xD8);
-        var seen = Solid(UiColors.Parse(s.BackgroundColor, Color.FromRgb(0x10, 0x18, 0x20))).Over(wallpaper, s.BackgroundOpacity);
+        var wallpaper = _palette.IsLight ? new Rgb(0xD8, 0xD8, 0xD8) : new Rgb(0x30, 0x30, 0x30);
+        var seen = _palette.Panel.Over(wallpaper, s.BackgroundOpacity);
         double w = Frame.ActualWidth, h = Frame.ActualHeight;
         if (SkinLayer.Background is not { } photo || w < 1 || h < 1) return seen;
 
@@ -174,7 +174,7 @@ public partial class MainWindow : Window
         double alpha = Average(3) / 255;
         if (alpha == 0) return seen;         // beside a photo that does not fill the background
         byte Channel(int c) => (byte)Math.Min(255, Average(c) / alpha);
-        return new Rgb(Channel(2), Channel(1), Channel(0)).Over(seen, alpha * s.BackgroundOpacity);
+        return _palette.Panel.Over(new Rgb(Channel(2), Channel(1), Channel(0)).Over(seen, alpha * s.BackgroundOpacity), _skinShade);
     }
 
     /// <summary>Widen the window for the memo panel, or take it away when it has nothing to show or no room. Not in edit mode, while the user holds the window.</summary>
@@ -235,6 +235,8 @@ public partial class MainWindow : Window
     private string? _skinShown;
     private SkinFit _skinShownFit;
     private double _skinShownOpacity = -1;
+    private Rgb _skinHardest;          // the part of the photo that is hardest to read on
+    private double _skinShade;
 
     /// <summary>Show the current background photo (or none). Re-lists the folder every ten minutes; skips work when nothing changed.</summary>
     private void ApplySkin()
@@ -256,6 +258,7 @@ public partial class MainWindow : Window
             if (path == _skinShown && s.SkinFit == _skinShownFit && SkinLayer.Background is not null)
             {
                 if (Math.Abs(_skinShownOpacity - s.BackgroundOpacity) > 0.001) { SkinLayer.Opacity = s.BackgroundOpacity; _skinShownOpacity = s.BackgroundOpacity; }
+                ShadeSkin();
                 return;
             }
             var bmp = LoadPicture(path);
@@ -277,7 +280,8 @@ public partial class MainWindow : Window
             SkinLayer.Background = brush;
             SkinLayer.Opacity = s.BackgroundOpacity;
             SkinLayer.Visibility = Visibility.Visible;
-            (_skinShown, _skinShownFit, _skinShownOpacity) = (path, s.SkinFit, s.BackgroundOpacity);
+            (_skinShown, _skinShownFit, _skinShownOpacity, _skinHardest) = (path, s.SkinFit, s.BackgroundOpacity, HardestPart(bmp));
+            ShadeSkin();
             UpdateNotePanel();       // the ink of its notes depends on the photo
             return;
         }
@@ -287,7 +291,28 @@ public partial class MainWindow : Window
     private void ClearSkin()
     {
         if (SkinLayer.Background is null && SkinLayer.Visibility == Visibility.Collapsed) return;
-        SkinLayer.Background = null; SkinLayer.Visibility = Visibility.Collapsed; _skinShown = null;
+        SkinLayer.Background = null; SkinLayer.Visibility = SkinShade.Visibility = Visibility.Collapsed; _skinShown = null; _skinShade = 0;
+    }
+
+    /// <summary>Cover the photo with as much of the panel's colour as the text needs. A photo's opacity is how strong the photo is, so raising it alone makes the text worse.</summary>
+    private void ShadeSkin()
+    {
+        _skinShade = _palette.PhotoShade(_skinHardest.Over(_palette.Panel, _settings.BackgroundOpacity));
+        SkinShade.Background = UiColors.Frozen(_palette.Panel, (byte)Math.Round(_skinShade * 255));
+        SkinShade.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>The photo's brightest part under light text, its darkest under dark text, leaving out the last 5% (a lamp, the sun).</summary>
+    private Rgb HardestPart(System.Windows.Media.Imaging.BitmapSource photo)
+    {
+        const int size = 32;
+        var small = new System.Windows.Media.Imaging.FormatConvertedBitmap(new System.Windows.Media.Imaging.TransformedBitmap(photo,
+            new ScaleTransform((double)size / photo.PixelWidth, (double)size / photo.PixelHeight)), PixelFormats.Bgr32, null, 0);
+        int stride = small.PixelWidth * 4;
+        var px = new byte[stride * small.PixelHeight];
+        small.CopyPixels(px, stride, 0);
+        var sorted = px.Chunk(4).Select(p => new Rgb(p[2], p[1], p[0])).OrderBy(c => c.Contrast(_palette.Text)).ToList();
+        return sorted[sorted.Count / 20];
     }
 
     /// <summary>Decodes a picture at no more than 1920 px wide (a camera photo would otherwise take ~100 MB). Null when it cannot be read.</summary>
@@ -727,7 +752,7 @@ public partial class MainWindow : Window
         if (running)
         {
             SyncBtn.ToolTip = "동기화하는 중…";
-            SyncIcon.Stroke = UiColors.Frozen(Color.FromRgb(0x7E, 0xB6, 0xFF));
+            SyncIcon.Stroke = UiColors.Frozen(_palette.Link);
             var anim = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(950))
             {
                 RepeatBehavior = RepeatBehavior.Forever,
@@ -738,7 +763,7 @@ public partial class MainWindow : Window
         {
             SyncIconRotate.BeginAnimation(RotateTransform.AngleProperty, null);
             SyncIconRotate.Angle = 0;
-            SyncIcon.Stroke = Brush(_settings.TextColor, Colors.White);
+            SyncIcon.Stroke = UiColors.Frozen(_palette.Text);
             SyncBtn.ToolTip = "동기화 실행 (우클릭: 동기화 설정)";
         }
         if (_syncStatus is not null) SyncResultBadge.Opacity = running ? 0.55 : 1.0;
@@ -760,11 +785,11 @@ public partial class MainWindow : Window
             return;
         }
 
-        var textBrush = Brush(_settings.TextColor, Colors.White);
-        var green = UiColors.Frozen(Color.FromRgb(0x6E, 0xE7, 0xB7));
-        var blue = UiColors.Frozen(Color.FromRgb(0x7E, 0xB6, 0xFF));
-        var amber = UiColors.Frozen(Color.FromRgb(0xFB, 0xBF, 0x24));
-        var red = UiColors.Frozen(Color.FromRgb(0xFC, 0xA5, 0xA5));
+        var textBrush = UiColors.Frozen(_palette.Text);
+        var green = UiColors.Frozen(_palette.Good);
+        var blue = UiColors.Frozen(_palette.Link);
+        var amber = UiColors.Frozen(_palette.Warn);
+        var red = UiColors.Frozen(_palette.Bad);
 
         static System.Windows.Shapes.Path MiniIcon(string data, WpfBrush stroke, double size = 10, double thickness = 2.2) => new()
         {
@@ -1483,27 +1508,21 @@ public partial class MainWindow : Window
         _eventRowElements.Clear();
         _dragHighlightedDates.Clear();
         if (_drag is { Active: true }) _drag.RenderedDuringDrag = true;
+        ApplyPalette();
         ApplySkin();
 
         // frame: background, opacity, shadow
-        var bg = UiColors.Parse(s.BackgroundColor, Color.FromRgb(0x10, 0x18, 0x20));
-        bg.A = (byte)Math.Round(s.BackgroundOpacity * 255);
-        Frame.Background = new SolidColorBrush(bg);
+        Frame.Background = UiColors.Frozen(_palette.Panel, (byte)Math.Round(s.BackgroundOpacity * 255));
         Frame.Margin = new Thickness(s.Shadow ? 12 : 0);
         Frame.Effect = s.Shadow ? new DropShadowEffect { BlurRadius = 16, ShadowDepth = 2, Opacity = 0.55, Color = Colors.Black } : null;
 
-        var text = Brush(s.TextColor, Colors.White);
-        var off = Brush(s.OffDayColor, Color.FromRgb(0xFF, 0x7A, 0x7A));
+        var text = UiColors.Frozen(_palette.Text);
+        var muted = UiColors.Frozen(_palette.Muted);
+        var off = UiColors.Frozen(_palette.OffDay);
         var font = new FontFamily(s.FontFamily);
 
         foreach (var tb in new[] { MonthTitle, TodayText }) { tb.Foreground = text; tb.FontFamily = font; }
         foreach (var tb in new[] { PrevText, NextText, GearText }) tb.Foreground = text;   // keep their own icon font
-        TodayBtn.BorderBrush = new SolidColorBrush(WithAlpha(((SolidColorBrush)text).Color, 0x44));
-        bool canGoToday = !BoardLayout.IsAtToday(_anchor, _renderedToday, s);
-        TodayBtn.IsEnabled = canGoToday;
-        TodayBtn.Cursor = canGoToday ? System.Windows.Input.Cursors.Hand : System.Windows.Input.Cursors.Arrow;
-        TodayBtn.ToolTip = canGoToday ? "오늘로 이동" : null;
-        TodayText.Opacity = canGoToday ? 1.0 : 0.35;
         if (!_syncRunning) SyncIcon.Stroke = text;
         RenderSyncResult();
         MonthTitle.FontSize = s.FontSize + 7;
@@ -1543,7 +1562,7 @@ public partial class MainWindow : Window
             Place(new TextBlock
             {
                 Text = culture.DateTimeFormat.GetAbbreviatedDayName(dow),
-                Foreground = isOff ? off : text, Opacity = 0.72, FontFamily = font, FontSize = headerSize,
+                Foreground = !isOff ? muted : dow == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off, FontFamily = font, FontSize = headerSize,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6),
             }, 0, c + colOffset);
@@ -1552,7 +1571,7 @@ public partial class MainWindow : Window
         var rule = new Border
         {
             Height = 1, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false,
-            Background = new SolidColorBrush(WithAlpha(((SolidColorBrush)text).Color, 0x22)),
+            Background = UiColors.Frozen(_palette.Text, 0x22),
             Margin = new Thickness(s.CellGap / 2.0, 0, s.CellGap / 2.0, 0),
         };
         Grid.SetRow(rule, 0);
@@ -1568,7 +1587,7 @@ public partial class MainWindow : Window
             if (grid.HasWeekNumbers)
                 Place(new TextBlock
                 {
-                    Text = row.WeekNumber?.ToString(CultureInfo.InvariantCulture), Foreground = text, Opacity = 0.5,
+                    Text = row.WeekNumber?.ToString(CultureInfo.InvariantCulture), Foreground = muted,
                     FontFamily = font, FontSize = headerSize, Margin = new Thickness(0, 6, 8, 0), VerticalAlignment = VerticalAlignment.Top,
                 }, r + 1, 0);
 
@@ -1583,6 +1602,18 @@ public partial class MainWindow : Window
 
         RenderCountdownBar(text, font, headerSize + 1);
         UpdateNotePanel();
+    }
+
+    /// <summary>Work out the colours for the current settings and hand them to the header (its brushes are resources of the window).</summary>
+    private void ApplyPalette()
+    {
+        _palette = UiColors.Palette(_settings);
+        foreach (var (key, color, alpha) in new[]
+                 {
+                     ("BoardText", _palette.Text, 0xFF), ("BoardMuted", _palette.Muted, 0xFF), ("BoardLink", _palette.Link, 0xFF),
+                     ("BoardSoft", _palette.Text, 0x14), ("BoardHover", _palette.Text, 0x24), ("BoardControl", _palette.Text, 0x66),
+                 })
+            Resources[key] = UiColors.Frozen(color, (byte)alpha);
     }
 
     private Dictionary<string, string> _countdownLabels = [];
@@ -1636,7 +1667,7 @@ public partial class MainWindow : Window
             : CountdownCalc.Ordered(_countdowns.List().Where(c => c.ShowBottom), _renderedToday);
         CountdownBar.Visibility = shown.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         var textColor = ((SolidColorBrush)text).Color;
-        var accent = Color.FromRgb(0x3B, 0x82, 0xF6);
+        var accent = UiColors.Frozen(BoardPalette.Today).Color;
         foreach (var (cd, status) in shown)
         {
             // one chip per countdown: the "D-12" label in bold, then the title; D-Day itself gets the accent fill
@@ -1705,11 +1736,10 @@ public partial class MainWindow : Window
         if (cell.IsBlank) return border;
 
         var info = _calendar?.Get(cell.Date);
-        var holidayBrush = Brush(s.HolidayColor, Color.FromRgb(0xFF, 0x6B, 0x6B));
+        var holidayBrush = UiColors.Frozen(_palette.Holiday);
         bool isHoliday = s.ShowHolidays && info?.IsDayOff == true;
         bool isDayOffCell = isHoliday || (s.ShowOffDays && cell.IsOffDay);
 
-        var accent = Color.FromRgb(0x3B, 0x82, 0xF6);
         if (_cellBgs.TryGetValue(cell.Date, out var cellBgHex) && UiColors.Parse(cellBgHex, Colors.Transparent) is { A: > 0 } cc)
             border.Background = new SolidColorBrush(WithAlpha(cc, 0x66));
         else if (isHighlighted)
@@ -1723,7 +1753,7 @@ public partial class MainWindow : Window
         if (cell.IsToday && !isHighlighted)
         {
             // today: highlight the cell border only, keeping the same background as normal cells
-            border.BorderBrush = new SolidColorBrush(Color.FromArgb(0xCC, accent.R, accent.G, accent.B));
+            border.BorderBrush = UiColors.Frozen(_palette.TodayLine);
             border.BorderThickness = new Thickness(1.5);
         }
         if (dense || s.Mode is DisplayMode.SingleLine or DisplayMode.SingleLineFloating) border.MinHeight = size * 2.4;
@@ -1734,7 +1764,8 @@ public partial class MainWindow : Window
             ? $"{cell.Date.Month}/{cell.Date.Day}"
             : cell.Date.Day.ToString(CultureInfo.InvariantCulture);
 
-        WpfBrush numberBrush = isHoliday ? holidayBrush : s.ShowOffDays && cell.IsOffDay ? off : text;
+        WpfBrush numberBrush = isHoliday ? holidayBrush : !s.ShowOffDays || !cell.IsOffDay ? text
+            : cell.Date.DayOfWeek == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off;
 
         var number = new TextBlock
         {
@@ -1753,7 +1784,7 @@ public partial class MainWindow : Window
             number.VerticalAlignment = VerticalAlignment.Center;
             head = new Border
             {
-                Background = new SolidColorBrush(accent), Child = number,
+                Background = UiColors.Frozen(BoardPalette.Today), Child = number,
                 MinWidth = size * 1.4, Height = size * 1.4, CornerRadius = new CornerRadius(size * 0.7),
                 Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(3, 1, 0, 0),
                 HorizontalAlignment = HorizontalAlignment.Left,
@@ -1761,7 +1792,7 @@ public partial class MainWindow : Window
         }
 
         var stack = new StackPanel { Opacity = cell.InAnchorMonth ? 1.0 : 0.42 };
-        stack.Children.Add(!dense && info is not null ? WithAnnotations(head, info, s, text, holidayBrush, font, size) : head);
+        stack.Children.Add(!dense && info is not null ? WithAnnotations(head, info, s, holidayBrush, font, size) : head);
 
         var shown = s.ShowCompleted ? items : items.Where(i => !i.Done).ToList();
         if (s.MoveDoneToBottom) shown = shown.OrderBy(i => i.Done).ToList();   // stable: keeps the written order inside each group
@@ -1810,7 +1841,7 @@ public partial class MainWindow : Window
         if (tip.Count > 0) border.ToolTip = string.Join("\n", tip);
         border.ContextMenu = BuildCellMenu(cell.Date);
         // A single click does nothing (it used to open the editor, which fired by accident); double-click opens it.
-        border.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2 && !_editMode && !e.Handled) { e.Handled = true; OpenEditor(cell.Date); } };
+        border.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2 && !_editMode && !e.Handled) { e.Handled = true; UndoFirstClick(); OpenEditor(cell.Date); } };
         // hover state layer: shows which day a double-click will open
         var restBg = border.Background;
         var restColor = (restBg as SolidColorBrush)?.Color ?? Colors.Transparent;
@@ -1824,12 +1855,10 @@ public partial class MainWindow : Window
         return border;
     }
 
-    private static readonly SolidColorBrush FestivalBrush = Brush("#FFD27F", Colors.Orange);
 
     /// <summary>The head row of a cell: day number on the left, lunar date on the right, and one name in between
     /// (holiday, else solar term, else memorial day).</summary>
-    private static UIElement WithAnnotations(UIElement head, DayInfo info, BoardSettings s, WpfBrush text,
-                                             WpfBrush holidayBrush, FontFamily font, double size)
+    private UIElement WithAnnotations(UIElement head, DayInfo info, BoardSettings s, WpfBrush holidayBrush, FontFamily font, double size)
     {
         double small = Math.Max(8.5, size - 6);
         var dock = new DockPanel();
@@ -1838,7 +1867,7 @@ public partial class MainWindow : Window
         {
             var l = new TextBlock
             {
-                Text = lunar.ToShortString(), FontFamily = font, FontSize = small, Foreground = text, Opacity = 0.55,
+                Text = lunar.ToShortString(), FontFamily = font, FontSize = small, Foreground = UiColors.Frozen(_palette.Muted),
                 Margin = new Thickness(0, 5, 5, 0), VerticalAlignment = VerticalAlignment.Top,
             };
             DockPanel.SetDock(l, Dock.Right);
@@ -1850,8 +1879,8 @@ public partial class MainWindow : Window
 
         (string Text, WpfBrush Brush)? name =
             s.ShowHolidays && info.HolidayName is { } hn ? (hn, holidayBrush)
-            : s.ShowSolarTerms && info.Term is { } t ? (t.Name, Brush(s.TermColor, Colors.LightGreen))
-            : s.ShowFestivals && info.FestivalName is { } fn ? (fn, FestivalBrush)
+            : s.ShowSolarTerms && info.Term is { } t ? (t.Name, UiColors.Frozen(_palette.Term))
+            : s.ShowFestivals && info.FestivalName is { } fn ? (fn, UiColors.Frozen(_palette.Festival))
             : null;
         dock.LastChildFill = false;
         if (name is not { } n) return dock;
@@ -1874,7 +1903,7 @@ public partial class MainWindow : Window
     private static TextBlock ReminderMark(WpfBrush fg, double size) => new()
     {
         Text = "", FontFamily = IconFont, Foreground = fg, FontSize = Math.Max(8.0, size - 2.0),
-        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), Opacity = 0.8, ToolTip = "알림 설정됨",
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), ToolTip = "알림 설정됨",
     };
 
     /// <summary>An event inside a day cell: coloured left bar, time (first day only), title, done/repeat/D-day/reminder marks.</summary>
@@ -1886,6 +1915,7 @@ public partial class MainWindow : Window
 
     private UIElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size)
     {
+        if (occ.Event.Done) text = UiColors.Frozen(_palette.Muted);
         var tags = _eventTags.TryGetValue(occ.Event.Id, out var tl) ? tl : null;
         bool masked = IsMaskedPrivate(tags);
         var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
@@ -1902,7 +1932,6 @@ public partial class MainWindow : Window
             Foreground = text, FontFamily = font, FontSize = size,
             TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
             TextDecorations = done ? TextDecorations.Strikethrough : null,
-            Opacity = done ? 0.55 : 1.0,
         };
         tb.Inlines.Add(new Run(donePrefix + lead));
         if (!masked && primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Icon && !string.IsNullOrEmpty(primaryTag.Icon))
@@ -1926,7 +1955,7 @@ public partial class MainWindow : Window
             panel.Children.Add(new TextBlock
             {
                 Text = "\uE8EE", Foreground = text, FontFamily = IconFont,
-                FontSize = Math.Max(8.0, size - 2.0), Opacity = done ? 0.4 : 0.75, ToolTip = "반복 일정",
+                FontSize = Math.Max(8.0, size - 2.0), ToolTip = "반복 일정",
             });
             mainCol = panel;
         }
@@ -1940,7 +1969,7 @@ public partial class MainWindow : Window
             : null;
 
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        if (occ.Event.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
+        if (day == occ.Date && occ.Event.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))      // it counts to the first day
             marks.Children.Add(new TextBlock { Text = dday, Foreground = text, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
         if (_settings.ShowReminderMark && _eventsWithReminder.Contains(occ.Event.Id))
             marks.Children.Add(ReminderMark(text, size));
@@ -1988,7 +2017,7 @@ public partial class MainWindow : Window
         {
             e.Handled = true;
             if (_editMode || _contentHidden) return;
-            if (e.ClickCount >= 2) { CancelDrag(); EditEvent(occ); return; }
+            if (e.ClickCount >= 2) { CancelDrag(); UndoFirstClick(); EditEvent(occ); return; }
             if (e.ClickCount == 1) BeginDragPending(new DragState(null, occ, day, e.GetPosition(Root), dragLabel, color, repeating, row));
         };
         row.ContextMenu = BuildEventMenu(occ);
@@ -2112,37 +2141,21 @@ public partial class MainWindow : Window
         bool masked = IsMaskedPrivate(tags);
         var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
         var tagBrush = primaryTag is not null ? Brush(primaryTag.Color, Colors.LightSkyBlue) : null;
-        var fg = item.TextColor is { } tc ? Brush(tc, Colors.White) : defaultText;
-        string marker = item.IsJournal
-            ? "📝"
-            : s.Bullet switch
+        var muted = UiColors.Frozen(_palette.Muted);
+        var fg = item.Done ? muted : item.TextColor is { } tc ? Brush(tc, Colors.White) : defaultText;
+        bool tagColored = !masked && primaryTag is not null && s.TagDisplay == TagCellDisplay.ColorDot;
+        var ring = tagColored ? UiColors.Frozen(_palette.Mark(UiColors.ToRgb(tagBrush!.Color), s.BackgroundOpacity)) : muted;
+        FrameworkElement? marker =
+            item.IsJournal ? new TextBlock { Text = "📝", Foreground = fg, FontFamily = font, FontSize = Math.Max(8.5, size - 1.5) }
+            : s.Bullet == BulletStyle.Number ? new TextBlock { Text = $"{number}.", Foreground = item.Done || !tagColored ? fg : ring, FontFamily = font, FontSize = size }
+            : item.Done ? new System.Windows.Shapes.Path
             {
-                BulletStyle.Number => $"{number}.",
-                BulletStyle.Dot => item.Done ? "✓" : "•",
-                _ => item.Done ? "✓" : (primaryTag is not null && s.TagDisplay == TagCellDisplay.ColorDot ? "●" : ""),
-            };
-        if (marker.Length > 0)
-        {
-            bool useTagDotColor = !item.Done && !masked && tagBrush is not null && (item.IsJournal || s.TagDisplay == TagCellDisplay.ColorDot);
-            var m = new TextBlock
-            {
-                Text = marker, Foreground = useTagDotColor ? tagBrush! : fg, FontFamily = font,
-                FontSize = item.IsJournal ? Math.Max(8.5, size - 1.5) : ((s.Bullet == BulletStyle.None && useTagDotColor) ? Math.Max(7.5, size - 2.5) : size),
-                Margin = new Thickness(0, 0, 3, 0), VerticalAlignment = VerticalAlignment.Center,
-                Cursor = System.Windows.Input.Cursors.Hand,
-                ToolTip = item.IsJournal ? "주제 일지 (클릭: 평점·수치 편집)" : (item.Done ? "완료 해제" : "완료로 표시"),
-                Opacity = item.Done && !item.IsJournal ? 0.6 : 1.0,
-            };
-            m.MouseLeftButtonDown += (_, e) => e.Handled = true;   // keep the press from reaching the cell's double-click handler
-            m.MouseLeftButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                if (_editMode) return;
-                if (item.IsJournal) EditJournalMeta(item, primaryTag);
-                else ToggleDone(item);
-            };
-            row.Children.Add(m);
-        }
+                Data = CheckMark, Stroke = muted, StrokeThickness = 1.6, Width = size * 0.8, Height = size * 0.6, Stretch = Stretch.Uniform,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
+            }
+            : s.Bullet == BulletStyle.Dot || tagColored ? new System.Windows.Shapes.Ellipse { Width = Math.Round(size * 0.85), Height = Math.Round(size * 0.85), Stroke = ring, StrokeThickness = 1.6 }
+            : null;
+        if (marker is not null) row.Children.Add(DoneTarget(marker, item, primaryTag, size));
 
         string displayContent = masked
             ? "🔒 비공개 항목"
@@ -2154,7 +2167,6 @@ public partial class MainWindow : Window
             Text = displayContent, Foreground = fg, FontFamily = font, FontSize = size,
             TextTrimming = TextTrimming.CharacterEllipsis, TextWrapping = TextWrapping.NoWrap,
             TextDecorations = item.Done ? TextDecorations.Strikethrough : null,
-            Opacity = item.Done ? 0.5 : 1.0,
         };
 
         UIElement textCol;
@@ -2166,7 +2178,6 @@ public partial class MainWindow : Window
             {
                 Text = "\uE8EE", Foreground = fg, FontFamily = IconFont,
                 FontSize = Math.Max(8.0, size - 2.0),
-                Opacity = item.Done ? 0.4 : 0.75,
                 ToolTip = "반복 항목",
             });
             textCol = p;
@@ -2192,7 +2203,7 @@ public partial class MainWindow : Window
             var jParts = new List<string>();
             if (item.Rating is >= 1 and <= 5) jParts.Add($"★{item.Rating}");
             if (item.MetricValue is { } mv) jParts.Add($"{mv:0.#}{primaryTag?.Journal?.Unit ?? ""}");
-            marks.Children.Add(new TextBlock { Text = string.Join(" ", jParts), Foreground = fg, Opacity = 0.8, FontFamily = font, FontSize = Math.Max(8.5, size - 2), Margin = new Thickness(4, 0, 0, 0) });
+            marks.Children.Add(new TextBlock { Text = string.Join(" ", jParts), Foreground = fg, FontFamily = font, FontSize = Math.Max(8.5, size - 2), Margin = new Thickness(4, 0, 0, 0) });
         }
         if (item.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
             marks.Children.Add(new TextBlock { Text = dday, Foreground = fg, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
@@ -2215,6 +2226,47 @@ public partial class MainWindow : Window
         };
         row.ContextMenu = BuildItemMenu(item, date);
         return row;
+    }
+
+    private static readonly Geometry CheckMark = Geometry.Parse("M0,4 L4,8 L11,0");
+
+    /// <summary>
+    /// The place to click for "done", wider than the mark in it. Only a press and release right here counts: a press that turns into a drag
+    /// moves the line, and a double-click opens the day like anywhere else (see <see cref="UndoFirstClick"/>).
+    /// </summary>
+    private Border DoneTarget(FrameworkElement mark, Item item, Tag? primaryTag, double size)
+    {
+        mark.HorizontalAlignment = HorizontalAlignment.Center;
+        mark.VerticalAlignment = VerticalAlignment.Center;
+        var target = new Border
+        {
+            Child = mark, MinWidth = Math.Max(24, size * 1.85), Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand,
+            Margin = new Thickness(-4, -_settings.LineGap, 0, 0), Padding = new Thickness(0, _settings.LineGap, 0, 0),      // over the gap above the line too
+            ToolTip = item.IsJournal ? "주제 일지 (클릭: 평점·수치 편집)" : item.Done ? "완료 해제" : "완료로 표시",
+        };
+        bool pressed = false;
+        target.MouseLeftButtonDown += (_, e) => pressed = e.ClickCount == 1;
+        target.MouseLeave += (_, _) => pressed = false;
+        target.MouseLeftButtonUp += (_, e) =>
+        {
+            if (!pressed) return;
+            pressed = false;
+            e.Handled = true;
+            if (_editMode) return;
+            if (item.IsJournal) { EditJournalMeta(item, primaryTag); return; }
+            ToggleDone(item);
+            _firstClick = (item.Id, item.Done, Environment.TickCount64);
+        };
+        return target;
+    }
+
+    private (string ItemId, bool WasDone, long At)? _firstClick;
+
+    /// <summary>A double-click whose first half ticked a to-do off: put it back, the user meant to open something.</summary>
+    private void UndoFirstClick()
+    {
+        if (_firstClick is { } f && Environment.TickCount64 - f.At <= System.Windows.Forms.SystemInformation.DoubleClickTime && _items?.SetDone(f.ItemId, f.WasDone) == true) Render();
+        _firstClick = null;
     }
 
     private void ToggleDone(Item item)
