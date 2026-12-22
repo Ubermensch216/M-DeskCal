@@ -363,6 +363,7 @@ internal static class DevHarness
         // the calendar window with the panel's column in it, over a bright-to-dark wallpaper
         var paper = new LinearGradientBrush(System.Windows.Media.Color.FromRgb(0xF2, 0xE6, 0xD0), System.Windows.Media.Color.FromRgb(0x1E, 0x4E, 0x6E), 25);
         var plain = new BoardSettings { ShowLunar = false };
+        var light = plain with { BackgroundColor = "#F7F7F5", TextColor = "#22262B", OffDayColor = "#C62828" };
         (double w0, double h0) = (board.Width, board.Height);
         (board.Width, board.Height) = (1120, 700);        // the window's real size: it lays its content out itself
         void Shot(string name, BoardSettings s, int count = 10, bool right = false, double scale = 1)
@@ -374,11 +375,13 @@ internal static class DevHarness
         Shot("dark", plain);
         Shot("many", plain, count: 20);
         check("memo panel scrolls when the memos do not fit", board.Notes.Scroller.ScrollableHeight > 0, "");
+        double one = NotePanel.NoteHeight(11, 1), two = NotePanel.NoteHeight(11, 2);
+        check("memo panel notes are as high as their titles need", board.Notes.DevHeights.Take(4).SequenceEqual([one, one, two, one]), string.Join(",", board.Notes.DevHeights.Take(4)));
         Shot("dark-125", plain, scale: 1.25);
         Shot("dark-150", plain, scale: 1.5);
         Shot("few", plain, count: 2);
         Shot("right", plain, right: true);
-        Shot("light", plain with { BackgroundColor = "#F7F7F5", TextColor = "#22262B", OffDayColor = "#C62828" });
+        Shot("light", light);
         Shot("clear", plain with { BackgroundOpacity = 0.2 });
         Shot("no-shadow", plain with { Shadow = false, BackgroundOpacity = 1 });
         string photos = Path.Combine(dir, "panel-photo");
@@ -386,6 +389,13 @@ internal static class DevHarness
         MakePicture(Path.Combine(photos, "photo.png"), 900, 600, 0);
         Shot("photo", plain with { SkinFolder = photos, BackgroundOpacity = 0.8 });
         Shot("photo-150", plain with { SkinFolder = photos, BackgroundOpacity = 0.8 }, scale: 1.5);
+        var photo = plain with { SkinFolder = photos, BackgroundOpacity = 0.8 };
+        foreach (var (name, s) in new[] { ("dark", plain), ("light", light), ("photo", photo) })
+            foreach (int pct in new[] { 0, 30, 50, 70, 100 })
+                Shot($"{name}-note{pct}", s with { NoteOpacity = 1 - pct / 100.0 });
+        Shot("font10", plain with { FontSize = 10 });
+        Shot("font24", plain with { FontSize = 24 });
+        Shot("font30-150", plain with { FontSize = 30 }, scale: 1.5);
         board.DevNotes([]);
         Shot("none", plain, count: 0);
         (board.Width, board.Height) = (w0, h0);

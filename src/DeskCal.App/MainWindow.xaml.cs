@@ -76,6 +76,7 @@ public partial class MainWindow : Window
             _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
             ((HwndSource)PresentationSource.FromVisual(this)!).AddHook(WndProc);
         };
+        Frame.SizeChanged += (_, _) => { if (_attached && !_editMode && SkinLayer.Background is not null) UpdateNotePanel(); };     // the photo moved under the notes
         if (!deferInitialRender) Render();
     }
 
@@ -140,8 +141,40 @@ public partial class MainWindow : Window
     private void UpdateNotePanel()
     {
         if (_notes is null) return;
-        Notes.SetNotes(_contentHidden ? [] : _notes.List().Where(NotePanel.Shows).ToList(), _settings);
+        Notes.SetNotes(_contentHidden ? [] : _notes.List().Where(NotePanel.Shows).ToList(), _settings, BehindNotes());
         LayoutNotePanel();
+    }
+
+    /// <summary>What the memo panel's background looks like, for choosing the ink of notes one can see through.</summary>
+    private Rgb BehindNotes()
+    {
+        var s = _settings;
+        static Rgb Solid(Color c) => new(c.R, c.G, c.B);
+        // shortcut: the wallpaper is taken to be dark under light calendar text and light under dark text, as that is how the text is chosen; read it if that is not enough
+        var text = Solid(UiColors.Parse(s.TextColor, Colors.White));
+        var wallpaper = text.Contrast(NotePanel.DarkInk) > text.Contrast(NotePanel.LightInk) ? new Rgb(0x30, 0x30, 0x30) : new Rgb(0xD8, 0xD8, 0xD8);
+        var seen = Solid(UiColors.Parse(s.BackgroundColor, Color.FromRgb(0x10, 0x18, 0x20))).Over(wallpaper, s.BackgroundOpacity);
+        double w = Frame.ActualWidth, h = Frame.ActualHeight;
+        if (SkinLayer.Background is not { } photo || w < 1 || h < 1) return seen;
+
+        // the photo in a few pixels, of which the panel's columns count
+        const int cols = 32, rows = 16;
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.PushTransform(new ScaleTransform(cols / w, rows / h));
+            dc.DrawRectangle(photo, null, new Rect(0, 0, w, h));
+        }
+        var small = new System.Windows.Media.Imaging.RenderTargetBitmap(cols, rows, 96, 96, PixelFormats.Pbgra32);
+        small.Render(dv);
+        var px = new byte[cols * rows * 4];
+        small.CopyPixels(px, cols * 4, 0);
+        int n = Math.Clamp((int)Math.Round(cols * NotePanelView.FullWidth / w), 1, cols), first = Grid.GetColumn(Notes) == 0 ? 0 : cols - n;
+        double Average(int channel) => Enumerable.Range(0, rows).SelectMany(y => Enumerable.Range(first, n).Select(x => (double)px[(y * cols + x) * 4 + channel])).Average();
+        double alpha = Average(3) / 255;
+        if (alpha == 0) return seen;         // beside a photo that does not fill the background
+        byte Channel(int c) => (byte)Math.Min(255, Average(c) / alpha);
+        return new Rgb(Channel(2), Channel(1), Channel(0)).Over(seen, alpha * s.BackgroundOpacity);
     }
 
     /// <summary>Widen the window for the memo panel, or take it away when it has nothing to show or no room. Not in edit mode, while the user holds the window.</summary>
@@ -161,6 +194,7 @@ public partial class MainWindow : Window
         if ((left, right) == (_panelLeft, _panelRight)) return;
         (_panelLeft, _panelRight) = (left, right);
         DesktopHost.Move(this, WindowRect);
+        UpdateNotePanel();       // another part of the photo is behind it now
     }
 
     /// <summary>The memo window saves on its own; while it is open (and once after it closes) look for changes.</summary>
@@ -244,6 +278,7 @@ public partial class MainWindow : Window
             SkinLayer.Opacity = s.BackgroundOpacity;
             SkinLayer.Visibility = Visibility.Visible;
             (_skinShown, _skinShownFit, _skinShownOpacity) = (path, s.SkinFit, s.BackgroundOpacity);
+            UpdateNotePanel();       // the ink of its notes depends on the photo
             return;
         }
         ClearSkin();
@@ -323,9 +358,9 @@ public partial class MainWindow : Window
     /// <summary>Dev aid: these memos in the panel of an offscreen board; none takes the panel away.</summary>
     internal void DevNotes(IReadOnlyList<Note> notes, bool right = false)
     {
-        Notes.SetNotes(notes, _settings);
         double width = notes.Count > 0 ? NotePanelView.FullWidth : 0;
         Notes.PlaceAt(right ? 0 : width, right ? width : 0);
+        Notes.SetNotes(notes, _settings, BehindNotes());
     }
 
     /// <summary>Dev aid: render the board (over a flat stand-in wallpaper, or <paramref name="wallpaper"/>) to a PNG without touching the screen.</summary>
@@ -1737,7 +1772,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            double itemSize = Math.Max(9, size - 4);
+            double itemSize = NotePanel.TitleSize(size);
             foreach (var occ in events)
             {
                 bool matches = MatchesTopicFilter(_eventTags.GetValueOrDefault(occ.Event.Id));

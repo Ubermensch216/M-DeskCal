@@ -483,6 +483,7 @@ internal sealed class SettingsWindow : Window
         page.Children.Add(IconCard(ModernUi.Icons.Droplet, "색상 및 투명도",
             RowColor("캘린더 배경", () => S.BackgroundColor, v => Apply(s => s with { BackgroundColor = v })),
             RowCombo("배경 투명도", "0%는 완전 불투명, 100%는 완전 투명", opacity, () => (int)Math.Round((1 - S.BackgroundOpacity) * 20) * 5, v => Apply(s => s with { BackgroundOpacity = 1 - v / 100.0 })),
+            RowCombo("포스트잇 투명도", "메모 패널의 종이만 투명해지고 글자는 그대로입니다", opacity, () => (int)Math.Round((1 - S.NoteOpacity) * 20) * 5, v => Apply(s => s with { NoteOpacity = 1 - v / 100.0 })),
             RowColor("휴일 배경색", () => S.HolidayBgColor, v => Apply(s => s with { HolidayBgColor = v }), allowNone: true),
             RowColor("휴일 글자색", () => S.HolidayColor, v => Apply(s => s with { HolidayColor = v })),
             RowColor("쉬는 날 글자색", () => S.OffDayColor, v => Apply(s => s with { OffDayColor = v })),

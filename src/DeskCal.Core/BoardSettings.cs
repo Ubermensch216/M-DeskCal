@@ -98,6 +98,8 @@ public sealed record BoardSettings
     public string BackgroundColor { get; init; } = "#101820";
     /// <summary>Background opacity 0.0-1.0.</summary>
     public double BackgroundOpacity { get; init; } = 0.6;
+    /// <summary>Opacity 0.0-1.0 of the sticky notes' paper in the memo panel (never of their text); on its own, not a part of <see cref="BackgroundOpacity"/>.</summary>
+    public double NoteOpacity { get; init; } = 0.85;
     public bool Shadow { get; init; } = true;
     public int CellGap { get; init; } = 2;
 
@@ -126,6 +128,7 @@ public sealed record BoardSettings
         OffDaysMask = OffDaysMask & 0x7F,
         FontSize = Math.Clamp(FontSize, 8, 48),
         BackgroundOpacity = Math.Clamp(BackgroundOpacity, 0.0, 1.0),
+        NoteOpacity = Math.Clamp(NoteOpacity, 0.0, 1.0),
         CellGap = Math.Clamp(CellGap, 0, 12),
         SkinFolder = SkinFolder ?? "",
         SkinFit = Enum.IsDefined(SkinFit) ? SkinFit : SkinFit.Fill,

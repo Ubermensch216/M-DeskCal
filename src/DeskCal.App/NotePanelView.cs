@@ -25,13 +25,14 @@ internal sealed class NotePanelView : Border
     /// <summary>Shared with the calendar's weekday row, so the notes start level with the first week.</summary>
     public const string WeekdayRow = "Weekdays";
 
-    // M-MobileMemo's light colours (its Ui.cs), so a memo looks the same on both
-    private static readonly SolidColorBrush Ink = Hex("#1C1E1C"), Muted = Hex("#5E635C"), Mark = Hex("#FFE680"), Accent = Hex("#1F7A45"), Line = Hex("#DADDD6");
+    // M-MobileMemo's light colours (its Ui.cs), the greys and the green darker because the paper is toned down here
+    private static readonly SolidColorBrush Ink = Hex("#1C1E1C"), Muted = Hex("#3F443E"), Mark = Hex("#FFE680"), Accent = Hex("#17603A"), Line = Hex("#A9ACA5");
 
     private readonly StackPanel _stack = new();
     private readonly Popup _popup = new() { AllowsTransparency = true, Placement = PlacementMode.Relative, StaysOpen = true };
     private IReadOnlyList<Note> _notes = [];
     private BoardSettings _settings = new();
+    private Rgb _behind;
 
     private readonly TextBlock _header = new() { Text = "메모", Opacity = 0.72, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
     private readonly Border _rule = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
@@ -70,11 +71,13 @@ internal sealed class NotePanelView : Border
     /// <summary>The unfolded memo, if any.</summary>
     internal string? OpenNoteId { get; private set; }
 
-    /// <summary>Show these memos. Does nothing when neither they nor the settings changed.</summary>
-    internal void SetNotes(IReadOnlyList<Note> notes, BoardSettings settings)
+    /// <summary>
+    /// Show these memos on a background that looks like <paramref name="behind"/>. Does nothing when nothing changed.
+    /// </summary>
+    internal void SetNotes(IReadOnlyList<Note> notes, BoardSettings settings, Rgb behind = default)
     {
-        if (_settings == settings && _notes.SequenceEqual(notes)) return;
-        (_notes, _settings) = (notes, settings);
+        if (_settings == settings && _behind == behind && _notes.SequenceEqual(notes)) return;
+        (_notes, _settings, _behind) = (notes, settings, behind);
         _stack.Children.Clear();
         foreach (var n in notes) _stack.Children.Add(MakeNote(n));
         // the calendar's own weekday header and hairline, for a column of memos
@@ -94,21 +97,37 @@ internal sealed class NotePanelView : Border
     private Border MakeNote(Note n)
     {
         string title = NoteText.DisplayTitle(n.Title, n.Content);
-        double size = Math.Max(9, _settings.FontSize - 2);
+        double size = NotePanel.TitleSize(_settings.FontSize), opacity = _settings.NoteOpacity;
         var paper = Paper(n.Color);
-        paper.A = (byte)Math.Round(0.84 * 255);    // the calendar shows through a little, so the notes do not outshine it; still the phone's hues, and readable
-        var tip = new ToolTip { Background = UiColors.Frozen(Paper(n.Color)), BorderBrush = Line, Padding = new Thickness(12, 9, 12, 10) };
+        var ink = NotePanel.Ink(_behind, opacity);
+        var tip = new ToolTip { Background = UiColors.Frozen(paper), BorderBrush = Line, Padding = new Thickness(12, 9, 12, 10) };
+        paper.A = (byte)Math.Max(1, Math.Round(opacity * 255));      // at 0 the window would let the mouse through to the desktop
         var note = new Border
         {
-            Tag = n, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), Padding = new Thickness(8, 6, 7, 7), MinHeight = 40,
-            Background = UiColors.Frozen(paper), BorderBrush = Line, BorderThickness = new Thickness(n.Color is null ? 1 : 0),
-            CornerRadius = new CornerRadius(2, 2, 8, 2), ToolTip = tip,
-            Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1.5, Opacity = 0.35 },      // stuck on the calendar, just lifted at the edge
-            Child = new TextBlock
+            Tag = n, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), ToolTip = tip,
+            MinHeight = NotePanel.NoteHeight(size, 1), MaxHeight = NotePanel.NoteHeight(size, 2),
+            Child = new Grid
             {
-                Text = title, Foreground = Ink, FontFamily = new FontFamily(_settings.FontFamily), FontSize = size, FontWeight = FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
-                MaxHeight = size * 2.9,      // two lines
+                Children =
+                {
+                    new Border      // the paper, apart from the text: its transparency and shadow are its own
+                    {
+                        Background = UiColors.Frozen(paper), CornerRadius = new CornerRadius(2, 2, 8, 2),
+                        Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1.5, Opacity = 0.35 },      // stuck on the calendar, just lifted at the edge
+                    },
+                    new TextBlock
+                    {
+                        Text = title, Foreground = UiColors.Frozen(Color.FromRgb(ink.R, ink.G, ink.B)), FontFamily = new FontFamily(_settings.FontFamily),
+                        FontSize = size, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, NotePanel.TitleTop, 7, NotePanel.TitleBottom),
+                        TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+                        LineHeight = NotePanel.TitleLine(size), LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+                        // through thin paper a photo or the wallpaper may be both light and dark: an edge of the other ink keeps the text apart from it
+                        Effect = opacity >= 0.8 ? null : new DropShadowEffect
+                        {
+                            BlurRadius = 4, ShadowDepth = 0, Opacity = 0.6, Color = ink == NotePanel.LightInk ? Colors.Black : Colors.White,
+                        },
+                    },
+                },
             },
         };
         AutomationProperties.SetName(note, title);
@@ -213,15 +232,16 @@ internal sealed class NotePanelView : Border
         Child = done ? new System.Windows.Shapes.Path { Data = Geometry.Parse("M2,5 L4.5,7.5 L9,2.5"), Stroke = Brushes.White, StrokeThickness = 1.6, Stretch = Stretch.Uniform, Margin = new Thickness(1.5) } : null,
     };
 
-    /// <summary>M-MobileMemo's card colour: the memo's colour washed out over white.</summary>
     private static Color Paper(string? hex)
     {
-        if (UiColors.TryParse(hex) is not { } c) return Colors.White;
-        static byte Mix(byte b) => (byte)Math.Round(255 + (b - 255) * 0.38);
-        return Color.FromRgb(Mix(c.R), Mix(c.G), Mix(c.B));
+        var p = NotePanel.Paper(UiColors.TryParse(hex) is { } c ? new Rgb(c.R, c.G, c.B) : null);
+        return Color.FromRgb(p.R, p.G, p.B);
     }
 
     private static SolidColorBrush Hex(string hex) => UiColors.Frozen(UiColors.Parse(hex, Colors.Gray));
+
+    /// <summary>Dev aid: the notes' heights as laid out.</summary>
+    internal IReadOnlyList<double> DevHeights => [.. _stack.Children.OfType<Border>().Select(b => b.ActualHeight)];
 
     /// <summary>Dev aid: click the memo at this position through its real handler.</summary>
     internal void DevClick(int index) =>

@@ -295,11 +295,11 @@ public class BoardLayoutTests
     {
         var s = new BoardSettings
         {
-            MaxRows = 99, LineDays = 1, FontSize = 1000, BackgroundOpacity = 5, CellGap = -3, OffDaysMask = 0xFFFF,
+            MaxRows = 99, LineDays = 1, FontSize = 1000, BackgroundOpacity = 5, NoteOpacity = -1, CellGap = -3, OffDaysMask = 0xFFFF,
             Mode = (DisplayMode)42, FirstDayOfWeek = (DayOfWeek)9, WeekRule = (WeekNumberRule)7, Bullet = (BulletStyle)9,
         }.Sanitized();
         Assert.Equal(8, s.MaxRows); Assert.Equal(7, s.LineDays); Assert.Equal(48, s.FontSize);
-        Assert.Equal(1.0, s.BackgroundOpacity); Assert.Equal(0, s.CellGap); Assert.Equal(0x7F, s.OffDaysMask);
+        Assert.Equal(1.0, s.BackgroundOpacity); Assert.Equal(0.0, s.NoteOpacity); Assert.Equal(0, s.CellGap); Assert.Equal(0x7F, s.OffDaysMask);
         Assert.Equal(DisplayMode.FixedMonth, s.Mode); Assert.Equal(DayOfWeek.Sunday, s.FirstDayOfWeek);
         Assert.Equal(WeekNumberRule.Iso, s.WeekRule); Assert.Equal(BulletStyle.Dot, s.Bullet);
         // Build must not throw even with garbage input.
@@ -331,7 +331,7 @@ public class BoardSettingsStoreTests
             Mode = DisplayMode.SingleLineFloating, FirstDayOfWeek = DayOfWeek.Monday, MaxRows = 6, LineDays = 21,
             ShowWeekNumbers = true, WeekRule = WeekNumberRule.FirstDayOfYear, OffDaysMask = 1 << (int)DayOfWeek.Sunday,
             ShowOffDays = false, FontFamily = "맑은 고딕", FontSize = 17.5, TextColor = "#EEEEEE", OffDayColor = "#FF0000",
-            BackgroundColor = "#223344", BackgroundOpacity = 0.35, Shadow = false, CellGap = 5,
+            BackgroundColor = "#223344", BackgroundOpacity = 0.35, NoteOpacity = 0.45, Shadow = false, CellGap = 5,
             TermColor = "#33CC99", MoveDoneToBottom = true, ShowReminderMark = false, LineGap = 4, PastWeeks = 2,
         };
         store.Save(custom);
@@ -378,6 +378,7 @@ public class BoardSettingsStoreTests
         f.Settings.SetString("board.first_dow", "99");
         f.Settings.SetString("board.font_size", "NaN");
         f.Settings.SetString("board.bg_opacity", "∞");
+        f.Settings.SetString("board.note_opacity", "2");
         f.Settings.SetInt("board.max_rows", 999);
         f.Settings.SetString("board.week_numbers", "maybe");
         var s = new BoardSettingsStore(f.Settings).Load();
@@ -385,6 +386,7 @@ public class BoardSettingsStoreTests
         Assert.Equal(DayOfWeek.Sunday, s.FirstDayOfWeek);
         Assert.Equal(15, s.FontSize);
         Assert.Equal(0.6, s.BackgroundOpacity);
+        Assert.Equal(1.0, s.NoteOpacity);
         Assert.Equal(8, s.MaxRows);
         Assert.False(s.ShowWeekNumbers);
     }
@@ -394,7 +396,7 @@ public class BoardSettingsStoreTests
     {
         using var f = new DbFixture();
         var store = new BoardSettingsStore(f.Settings);
-        store.Save(new BoardSettings { Mode = DisplayMode.FullMonth, ShowWeekNumbers = true });
+        store.Save(new BoardSettings { Mode = DisplayMode.FullMonth, ShowWeekNumbers = true, NoteOpacity = 0.2 });
         foreach (var k in new[] { "board.x", "board.y", "board.w", "board.h" }) f.Settings.SetInt(k, 11);
         store.ResetToDefaults();
         Assert.Equal(new BoardSettings(), store.Load());

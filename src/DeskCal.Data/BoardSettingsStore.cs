@@ -47,6 +47,7 @@ public sealed class BoardSettingsStore(SettingsStore store)
             OffDayColor = store.GetString(Prefix + "off_color") ?? d.OffDayColor,
             BackgroundColor = store.GetString(Prefix + "bg_color") ?? d.BackgroundColor,
             BackgroundOpacity = Double(store, "bg_opacity", d.BackgroundOpacity),
+            NoteOpacity = Double(store, "note_opacity", d.NoteOpacity),
             Shadow = store.GetBool(Prefix + "shadow", d.Shadow),
             CellGap = store.GetInt(Prefix + "cell_gap", d.CellGap),
             SkinFolder = store.GetString(Prefix + "skin_folder") ?? d.SkinFolder,
@@ -93,6 +94,7 @@ public sealed class BoardSettingsStore(SettingsStore store)
         store.SetString(Prefix + "off_color", s.OffDayColor);
         store.SetString(Prefix + "bg_color", s.BackgroundColor);
         store.SetString(Prefix + "bg_opacity", s.BackgroundOpacity.ToString("R", CultureInfo.InvariantCulture));
+        store.SetString(Prefix + "note_opacity", s.NoteOpacity.ToString("R", CultureInfo.InvariantCulture));
         store.SetBool(Prefix + "shadow", s.Shadow);
         store.SetInt(Prefix + "cell_gap", s.CellGap);
         store.SetString(Prefix + "skin_folder", s.SkinFolder);
