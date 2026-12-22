@@ -702,9 +702,9 @@ public partial class MainWindow : Window
         Render(followDayChange: false);
     }
 
-    private void Prev_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; Navigate(-1); }
-    private void Next_Click(object sender, MouseButtonEventArgs e) { e.Handled = true; Navigate(+1); }
-    private void Today_Click(object sender, MouseButtonEventArgs e)
+    private void Prev_Click(object sender, RoutedEventArgs e) { e.Handled = true; Navigate(-1); }
+    private void Next_Click(object sender, RoutedEventArgs e) { e.Handled = true; Navigate(+1); }
+    private void Today_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (BoardLayout.IsAtToday(_anchor, Today(), _settings)) return;
@@ -714,7 +714,7 @@ public partial class MainWindow : Window
     /// <summary>Raised when the gear is clicked; the app answers by opening its quick menu under <see cref="GearAnchor"/>.</summary>
     internal event Action? GearClicked;
     internal FrameworkElement GearAnchor => GearBtn;
-    private void Gear_Click(object sender, MouseButtonEventArgs e)
+    private void Gear_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (_editingDay is not null) CommitEditor();
@@ -732,7 +732,7 @@ public partial class MainWindow : Window
     private bool _syncRunning;
     private SyncStatusBadgeData? _syncStatus;
 
-    private void Sync_Click(object sender, MouseButtonEventArgs e)
+    private void Sync_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (_editMode) return;
@@ -740,7 +740,7 @@ public partial class MainWindow : Window
         SyncClicked?.Invoke();
     }
 
-    private void SyncResult_Click(object sender, MouseButtonEventArgs e)
+    private void SyncResult_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         if (_editMode) return;
@@ -755,7 +755,6 @@ public partial class MainWindow : Window
         _syncRunning = running;
         if (running)
         {
-            SyncBtn.ToolTip = "동기화하는 중…";
             SyncIcon.Stroke = UiColors.Frozen(_palette.Link);
             var anim = new DoubleAnimation(0, 360, TimeSpan.FromMilliseconds(950))
             {
@@ -768,9 +767,8 @@ public partial class MainWindow : Window
             SyncIconRotate.BeginAnimation(RotateTransform.AngleProperty, null);
             SyncIconRotate.Angle = 0;
             SyncIcon.Stroke = UiColors.Frozen(_palette.Text);
-            SyncBtn.ToolTip = "동기화 실행 (우클릭: 동기화 설정)";
         }
-        if (_syncStatus is not null) SyncResultBadge.Opacity = running ? 0.55 : 1.0;
+        RenderSyncResult();
     }
 
     internal void SetSyncResult(SyncStatusBadgeData? status)
@@ -780,20 +778,21 @@ public partial class MainWindow : Window
         RenderSyncResult();
     }
 
+    /// <summary>The last sync: its numbers in the sync button's tooltip, and only warnings and errors as numbers beside the button.</summary>
     private void RenderSyncResult()
     {
         SyncResultContent.Children.Clear();
-        if (_syncStatus is null || _contentHidden)
+        var status = _contentHidden ? null : _syncStatus;
+        string action = _syncRunning ? "동기화하는 중…" : "동기화 실행 (우클릭: 동기화 설정)";
+        SyncBtn.ToolTip = status is null ? action : $"{action}\n\n{status.Tooltip}";
+        if (status is not { } s || (s.Warnings == 0 && s.Errors == 0))
         {
             SyncResultBadge.Visibility = Visibility.Collapsed;
             return;
         }
 
         var textBrush = UiColors.Frozen(_palette.Text);
-        var green = UiColors.Frozen(_palette.Good);
-        var blue = UiColors.Frozen(_palette.Link);
-        var amber = UiColors.Frozen(_palette.Warn);
-        var red = UiColors.Frozen(_palette.Bad);
+        double font = NotePanel.TitleSize(_settings.FontSize);
 
         static System.Windows.Shapes.Path MiniIcon(string data, WpfBrush stroke, double size = 10, double thickness = 2.2) => new()
         {
@@ -809,53 +808,28 @@ public partial class MainWindow : Window
             Data = Geometry.Parse(data),
         };
 
-        void AddPair(string iconData, WpfBrush iconStroke, int count, double leftMargin = 0, double iconSize = 9.5)
+        void AddPair(string iconData, Rgb color, int count)
         {
-            var pair = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(leftMargin, 0, 0, 0) };
-            pair.Children.Add(MiniIcon(iconData, iconStroke, iconSize, 2.2));
+            if (count == 0) return;
+            var pair = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(SyncResultContent.Children.Count > 0 ? 6 : 0, 0, 0, 0) };
+            pair.Children.Add(MiniIcon(iconData, UiColors.Frozen(color), font - 2));
             pair.Children.Add(new TextBlock
             {
                 Text = count.ToString(CultureInfo.InvariantCulture),
                 Foreground = textBrush,
-                FontSize = 11,
+                FontSize = font,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(2.5, 0, 0, 0),
+                Margin = new Thickness(3, 0, 0, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             });
             SyncResultContent.Children.Add(pair);
         }
 
-        const string checkPath = "M20 6L9 17l-5-5";
-        const string downPath = "M12 5v14M6 13l6 6 6-6";
-        const string upPath = "M12 19V5M6 11l6-6 6 6";
-        const string warnPath = "M12 3L2 20h20L12 3zM12 10v4M12 17h.01";
-        const string errorPath = "M18 6L6 18M6 6l12 12";
-
-        var s = _syncStatus;
-        if (s.Errors > 0)
-        {
-            AddPair(errorPath, red, s.Errors, iconSize: 10);
-            if (s.Pulled > 0) AddPair(downPath, blue, s.Pulled, leftMargin: 6);
-            if (s.Pushed > 0) AddPair(upPath, green, s.Pushed, leftMargin: 6);
-            if (s.Warnings > 0) AddPair(warnPath, amber, s.Warnings, leftMargin: 6);
-        }
-        else if (s.Pulled == 0 && s.Pushed == 0 && s.Warnings == 0)
-        {
-            AddPair(checkPath, green, 0, iconSize: 10.5);
-        }
-        else if (s.Pulled == 0 && s.Pushed == 0 && s.Warnings > 0)
-        {
-            AddPair(warnPath, amber, s.Warnings, iconSize: 10);
-        }
-        else
-        {
-            SyncResultContent.Children.Add(MiniIcon(checkPath, green, 10.5, 2.4));
-            if (s.Pulled > 0) AddPair(downPath, blue, s.Pulled, leftMargin: 5);
-            if (s.Pushed > 0) AddPair(upPath, green, s.Pushed, leftMargin: 5);
-            if (s.Warnings > 0) AddPair(warnPath, amber, s.Warnings, leftMargin: 5);
-        }
+        AddPair("M18 6L6 18M6 6l12 12", _palette.Bad, s.Errors);
+        AddPair("M12 3L2 20h20L12 3zM12 10v4M12 17h.01", _palette.Warn, s.Warnings);
 
         SyncResultBadge.ToolTip = s.Tooltip;
+        System.Windows.Automation.AutomationProperties.SetName(SyncResultBadge, $"동기화 결과: 오류 {s.Errors}, 주의 {s.Warnings}");
         SyncResultBadge.Opacity = _syncRunning ? 0.55 : 1.0;
         SyncResultBadge.Visibility = Visibility.Visible;
     }
@@ -865,8 +839,10 @@ public partial class MainWindow : Window
 
     private void ChatPrompt_MouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (e.ClickCount != 2 || _editMode || !Guard()) return;
+        if (IsChatPromptActive() || _editMode) return;
         e.Handled = true;
+        if (!Guard()) return;
+        CloseDayList();
         if (_editingDay is not null) CommitEditor();
         ClearIconHoles();      // an icon hole must not cut through the box being typed in
         ChatPromptPlaceholder.Visibility = Visibility.Collapsed;
@@ -1056,7 +1032,7 @@ public partial class MainWindow : Window
         Render();
     }
 
-    private void TopicFilterBadge_Click(object sender, MouseButtonEventArgs e)
+    private void TopicFilterBadge_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
         SetTopicFilter(null, _filterDimMode);
@@ -1526,8 +1502,7 @@ public partial class MainWindow : Window
         var off = UiColors.Frozen(_palette.OffDay);
         var font = new FontFamily(s.FontFamily);
 
-        foreach (var tb in new[] { MonthTitle, TodayText }) { tb.Foreground = text; tb.FontFamily = font; }
-        foreach (var tb in new[] { PrevText, NextText, GearText }) tb.Foreground = text;   // keep their own icon font
+        foreach (var tb in new[] { MonthTitle, TodayText }) { tb.Foreground = text; tb.FontFamily = font; }      // the glyphs keep their own icon font
         if (!_syncRunning) SyncIcon.Stroke = text;
         RenderSyncResult();
         MonthTitle.FontSize = s.FontSize + 7;
@@ -1607,7 +1582,7 @@ public partial class MainWindow : Window
             }
         }
 
-        RenderCountdownBar(text, font, headerSize + 1);
+        RenderCountdownBar(text, muted, font, NotePanel.TitleSize(s.FontSize));
         UpdateNotePanel();
         FillDayList();
     }
@@ -1653,7 +1628,6 @@ public partial class MainWindow : Window
         DayListTitle.FontFamily = new FontFamily(_settings.FontFamily);
         DayListTitle.FontSize = NotePanel.TitleSize(_settings.FontSize);
         DayListTitle.Text = $"{day.ToString("M", CultureInfo.CurrentCulture)} {CultureInfo.CurrentCulture.DateTimeFormat.GetDayName(day.DayOfWeek)} · {DayListLines.Children.Count}개";
-        DayListPanel.ContextMenu = BuildCellMenu(day);
         DayListLayer.Visibility = Visibility.Visible;
 
         Root.UpdateLayout();
@@ -1708,9 +1682,28 @@ public partial class MainWindow : Window
         foreach (var (key, color, alpha) in new[]
                  {
                      ("BoardText", _palette.Text, 0xFF), ("BoardMuted", _palette.Muted, 0xFF), ("BoardLink", _palette.Link, 0xFF),
-                     ("BoardSoft", _palette.Text, 0x14), ("BoardHover", _palette.Text, 0x24), ("BoardControl", _palette.Text, 0x66),
+                     ("BoardSoft", _palette.Text, 0x14), ("BoardHover", _palette.Text, 0x24), ("BoardControl", _palette.Text, 0x66), ("BoardFocus", _palette.Focus, 0xFF),
                  })
             Resources[key] = UiColors.Frozen(color, (byte)alpha);
+        double size = Math.Round(14 + _settings.FontSize * 1.2);
+        (Resources["HeadSize"], Resources["HeadRound"]) = (size, new CornerRadius(size / 2));
+        (Resources["HeadFont"], Resources["HeadIcon"]) = (NotePanel.TitleSize(_settings.FontSize), Math.Max(12, _settings.FontSize));
+    }
+
+    private void HeadMiddle_SizeChanged(object sender, SizeChangedEventArgs e) => PlaceHeader();
+
+    /// <summary>The chat box takes what the title and the buttons leave, up to its full width; the countdowns stand beside the title if they fit there on one line, else under the calendar.</summary>
+    private void PlaceHeader()
+    {
+        double room = HeadMiddle.ActualWidth - ChatPromptBar.Margin.Right - 10, chat = Math.Min(Math.Round(_settings.FontSize * 18), room);
+        ChatPromptBar.Visibility = chat >= 60 ? Visibility.Visible : Visibility.Collapsed;
+        if (chat >= 60) ChatPromptBar.Width = chat;
+
+        CountdownBar.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+        bool top = CountdownBar.Children.Count > 0 && CountdownBar.DesiredSize.Width + CountdownTop.Margin.Left <= room - chat;
+        var (to, from) = top ? (CountdownTop, CountdownBottom) : (CountdownBottom, CountdownTop);
+        if (ReferenceEquals(from.Child, CountdownBar)) (from.Child, to.Child) = (null, CountdownBar);
+        CountdownBar.Margin = new Thickness(0, top || CountdownBar.Children.Count == 0 ? 0 : 6, 0, 0);
     }
 
     private Dictionary<string, string> _countdownLabels = [];
@@ -1757,14 +1750,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The strip under the grid: the countdowns that asked to be shown there, nearest first.</summary>
-    private void RenderCountdownBar(WpfBrush text, FontFamily font, double size)
+    private void RenderCountdownBar(WpfBrush text, WpfBrush muted, FontFamily font, double size)
     {
         CountdownBar.Children.Clear();
         var shown = _countdowns is null || _contentHidden ? []
             : CountdownCalc.Ordered(_countdowns.List().Where(c => c.ShowBottom), _renderedToday);
-        CountdownBar.Visibility = shown.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-        var textColor = ((SolidColorBrush)text).Color;
-        var accent = UiColors.Frozen(BoardPalette.Today).Color;
         foreach (var (cd, status) in shown)
         {
             // one chip per countdown: the "D-12" label in bold, then the title; D-Day itself gets the accent fill
@@ -1775,15 +1765,14 @@ public partial class MainWindow : Window
             var label = new Run(status.Label) { FontWeight = FontWeights.Bold };
             Typography.SetNumeralAlignment(label, FontNumeralAlignment.Tabular);
             tb.Inlines.Add(label);
-            tb.Inlines.Add(new Run(rest));
+            tb.Inlines.Add(new Run(rest) { Foreground = isDay ? Brushes.White : muted });
             CountdownBar.Children.Add(new Border
             {
-                Child = tb, CornerRadius = new CornerRadius(size), Padding = new Thickness(9, 2, 10, 3), Margin = new Thickness(0, 0, 6, 4),
-                Background = new SolidColorBrush(isDay ? accent : WithAlpha(textColor, 0x16)),
-                BorderBrush = new SolidColorBrush(isDay ? accent : WithAlpha(textColor, 0x26)), BorderThickness = new Thickness(1),
-                Opacity = status.Elapsed ? 0.6 : 1.0, ToolTip = summary,
+                Child = tb, CornerRadius = new CornerRadius(size), Padding = new Thickness(9, 2, 10, 3), Margin = new Thickness(0, 2, 6, 2),
+                Background = isDay ? UiColors.Frozen(BoardPalette.Today) : UiColors.Frozen(_palette.Text, 0x14), ToolTip = summary,
             });
         }
+        PlaceHeader();
     }
 
     private Dictionary<DateOnly, List<Item>> LoadItems(BoardGrid grid)
@@ -1919,7 +1908,7 @@ public partial class MainWindow : Window
             return (i.Done ? "✓ " : "• ") + i.Content + tagSuffix;
         }));
         if (tip.Count > 0) border.ToolTip = string.Join("\n", tip);
-        border.ContextMenu = BuildCellMenu(cell.Date);
+        OnRightClick(border, () => BuildCellMenu(cell.Date));
         // A single click does nothing (it used to open the editor, which fired by accident); double-click opens it.
         border.MouseLeftButtonDown += (_, e) => { if (e.ClickCount == 2 && !_editMode && !e.Handled) { e.Handled = true; UndoFirstClick(); OpenEditor(cell.Date); } };
         // hover state layer: shows which day a double-click will open
@@ -1928,13 +1917,54 @@ public partial class MainWindow : Window
         var hoverBg = new SolidColorBrush(restColor.A < 0x14
             ? WithAlpha(((SolidColorBrush)text).Color, 0x14)
             : WithAlpha(restColor, (byte)Math.Min(0xFF, restColor.A + 0x1C)));
-        border.MouseEnter += (_, _) => { if (!_editMode && !IsDragging) border.Background = hoverBg; };
-        border.MouseLeave += (_, _) => { if (!IsDragging) border.Background = restBg; };
+        border.MouseEnter += (_, _) =>
+        {
+            if (_editMode || IsDragging) return;
+            border.Background = hoverBg;
+            if (content is CellPanel cellPanel && !_contentHidden) cellPanel.Corner = MakeAddButton(cell.Date);
+        };
+        border.MouseLeave += (_, _) =>
+        {
+            if (content is CellPanel cellPanel) cellPanel.Corner = null;
+            if (!IsDragging) border.Background = restBg;
+        };
         _cells[cell.Date] = border;
         _cellVisuals[cell.Date] = new CellVisual(border, restBg, border.BorderBrush);
         return border;
     }
 
+
+    /// <summary>The "+" in the corner of the cell under the mouse: one click opens the same editor as a double-click on the cell.</summary>
+    private Button MakeAddButton(DateOnly day)
+    {
+        double size = NotePanel.TitleSize(_settings.FontSize);
+        var add = new Button
+        {
+            Style = (Style)Resources["NavBtn"], MinWidth = 0, Width = Math.Round(size * 1.85), Height = Math.Round(size * 1.6), Focusable = false, ToolTip = "할 일 적기 (더블 클릭과 같음)",
+            Background = UiColors.Frozen(_palette.Text, 0x24),
+            Content = new System.Windows.Shapes.Path
+            {
+                Data = Geometry.Parse(ModernUi.Icons.Plus), Stroke = UiColors.Frozen(_palette.Text), StrokeThickness = 1.8, Width = size * 0.75, Height = size * 0.75, Stretch = Stretch.Uniform,
+                StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            },
+        };
+        add.Click += (_, e) => { e.Handled = true; OpenEditor(day); };
+        return add;
+    }
+
+    /// <summary>Open a menu that is only built when it is asked for: there are a hundred lines on a full month.</summary>
+    private void OnRightClick(FrameworkElement on, Func<ContextMenu> make) => on.MouseRightButtonUp += (_, e) =>
+    {
+        if (e.Handled || _contentHidden && !Guard()) return;
+        e.Handled = true;
+        OpenMenu(make());
+    };
+
+    private static void OpenMenu(ContextMenu menu)
+    {
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        menu.IsOpen = true;
+    }
 
     /// <summary>The events and to-dos of a day, in the order they are shown, without those the topic filter hides.</summary>
     private List<FrameworkElement> DayLines(DateOnly day, List<Item> items, List<EventOccurrence> events)
@@ -2087,7 +2117,7 @@ public partial class MainWindow : Window
             if (e.ClickCount >= 2) { CancelDrag(); UndoFirstClick(); EditEvent(occ); return; }
             if (e.ClickCount == 1) BeginDragPending(new DragState(null, occ, day, e.GetPosition(Root), dragLabel, color, repeating, row));
         };
-        row.ContextMenu = BuildEventMenu(occ);
+        OnRightClick(row, () => BuildEventMenu(occ));
         return row;
     }
 
@@ -2175,10 +2205,11 @@ public partial class MainWindow : Window
 
     private ContextMenu BuildEventMenu(EventOccurrence occ)
     {
-        var menu = new ContextMenu();
-        menu.Items.Add(MenuEntry(occ.Event.Done ? "완료 해제" : "완료로 표시", () => ToggleEventDone(occ)));
-        menu.Items.Add(MenuEntry("일정 편집…", () => EditEvent(occ)));
-        menu.Items.Add(MenuEntry("일정 삭제…", () => DeleteEvent(occ)));
+        var menu = ModernUi.CreateModernContextMenu();
+        menu.Items.Add(ModernUi.MenuEntry(occ.Event.Done ? "완료 해제" : "완료로 표시", occ.Event.Done ? ModernUi.Icons.Undo : ModernUi.Icons.Check, () => ToggleEventDone(occ)));
+        menu.Items.Add(ModernUi.MenuEntry("일정 편집…", ModernUi.Icons.Edit, () => EditEvent(occ)));
+        menu.Items.Add(ModernUi.MenuDivider());
+        menu.Items.Add(ModernUi.MenuEntry("일정 삭제…", ModernUi.Icons.Trash, () => DeleteEvent(occ), isDanger: true));
         return menu;
     }
 
@@ -2276,7 +2307,7 @@ public partial class MainWindow : Window
             if (e.ClickCount >= 2) { CancelDrag(); return; }    // let double-click bubble to the cell to open the day editor
             if (e.ClickCount == 1) BeginDragPending(new DragState(item, null, date, e.GetPosition(Root), dragLabel, dragAccent, false, line));
         };
-        line.ContextMenu = BuildItemMenu(item, date);
+        OnRightClick(line, () => BuildItemMenu(item, date));
         return line;
     }
 
@@ -2663,36 +2694,36 @@ public partial class MainWindow : Window
 
     private ContextMenu BuildCellMenu(DateOnly date)
     {
-        var menu = new ContextMenu();
-        menu.Items.Add(MenuEntry("일정 추가…", () => NewEvent(date)));
-        menu.Items.Add(MenuEntry("항목 추가/편집…", () => OpenEditor(date)));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(ColorMenu("셀 배경색", hex => SetCellBg(date, hex)));
+        var menu = ModernUi.CreateModernContextMenu();
+        menu.Items.Add(ModernUi.MenuEntry("일정 추가…", ModernUi.Icons.CalendarPlus, () => NewEvent(date)));
+        menu.Items.Add(ModernUi.MenuEntry("항목 추가/편집…", ModernUi.Icons.Edit, () => OpenEditor(date)));
+        menu.Items.Add(ModernUi.MenuDivider());
+        menu.Items.Add(ColorMenu("셀 배경색", ModernUi.Icons.Droplet, hex => SetCellBg(date, hex)));
         return menu;
     }
 
     private ContextMenu BuildItemMenu(Item item, DateOnly date)
     {
-        var menu = new ContextMenu();
+        var menu = ModernUi.CreateModernContextMenu();
         if (!item.IsJournal)
-            menu.Items.Add(MenuEntry(item.Done ? "완료 해제" : "완료로 표시", () => ToggleDone(item)));
-        menu.Items.Add(MenuEntry(item.IsJournal ? "할 일로 전환" : "일지(기록)로 전환", () => { _items?.SetKind(item.Id, item.IsJournal ? ItemKind.Todo : ItemKind.Journal); Render(); }));
+            menu.Items.Add(ModernUi.MenuEntry(item.Done ? "완료 해제" : "완료로 표시", item.Done ? ModernUi.Icons.Undo : ModernUi.Icons.Check, () => ToggleDone(item)));
+        menu.Items.Add(ModernUi.MenuEntry("편집…", ModernUi.Icons.Edit, () => OpenEditor(date)));
+        menu.Items.Add(ModernUi.MenuEntry(item.IsJournal ? "할 일로 전환" : "일지(기록)로 전환", ModernUi.Icons.FileText, () => { _items?.SetKind(item.Id, item.IsJournal ? ItemKind.Todo : ItemKind.Journal); Render(); }));
         if (item.IsJournal)
         {
             var pt = _itemTags.TryGetValue(item.Id, out var tl) && tl.Count > 0 ? tl[0] : null;
-            menu.Items.Add(MenuEntry("평점 · 수치 기록…", () => EditJournalMeta(item, pt)));
+            menu.Items.Add(ModernUi.MenuEntry("평점 · 수치 기록…", ModernUi.Icons.Numbers123, () => EditJournalMeta(item, pt)));
         }
-        menu.Items.Add(MenuEntry("편집…", () => OpenEditor(date)));
-        menu.Items.Add(MenuEntry("이력 보기…", () => ShowItemHistory(item)));
-        menu.Items.Add(new Separator());
-        var reminder = new MenuItem { Header = "알림" };
+        menu.Items.Add(ModernUi.MenuEntry("이력 보기…", ModernUi.Icons.History, () => ShowItemHistory(item)));
+        menu.Items.Add(ModernUi.MenuDivider());
+        var reminder = ModernUi.MenuEntry("알림", ModernUi.Icons.Bell, null);
         foreach (var (label, offset) in new (string, int?)[] { ("알림 없음", null), ("당일 09:00", 0), ("하루 전 09:00", 1440), ("3일 전 09:00", 4320) })
-            reminder.Items.Add(MenuEntry(label, () => SetItemReminder(item, offset)));
+            reminder.Items.Add(ModernUi.MenuEntry(label, null, () => SetItemReminder(item, offset)));
         menu.Items.Add(reminder);
-        menu.Items.Add(ColorMenu("글자색", hex => _items?.SetTextColor(item.Id, hex)));
-        menu.Items.Add(ColorMenu("배경색", hex => _items?.SetColor(item.Id, hex)));
-        menu.Items.Add(new Separator());
-        menu.Items.Add(MenuEntry("삭제", () => { _items?.SoftDelete(item.Id); Render(); }));
+        menu.Items.Add(ColorMenu("글자색", ModernUi.Icons.Type, hex => _items?.SetTextColor(item.Id, hex)));
+        menu.Items.Add(ColorMenu("배경색", ModernUi.Icons.Droplet, hex => _items?.SetColor(item.Id, hex)));
+        menu.Items.Add(ModernUi.MenuDivider());
+        menu.Items.Add(ModernUi.MenuEntry("삭제", ModernUi.Icons.Trash, () => { _items?.SoftDelete(item.Id); Render(); }, isDanger: true));
         return menu;
     }
 
@@ -2705,24 +2736,21 @@ public partial class MainWindow : Window
         SendBack();
     }
 
-    private MenuItem ColorMenu(string header, Action<string?> apply)
+    private MenuItem ColorMenu(string header, string icon, Action<string?> apply)
     {
-        var parent = new MenuItem { Header = header };
+        var parent = ModernUi.MenuEntry(header, icon, null);
         foreach (var (name, hex) in Palette)
         {
-            var mi = MenuEntry(name, () => { apply(hex); Render(); });
-            if (hex is not null) mi.Foreground = Brush(hex, Colors.White);
-            mi.Background = Brushes.Black;
+            var mi = ModernUi.MenuEntry(name, null, () => { apply(hex); Render(); });
+            if (hex is not null)
+                mi.Header = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Children = { new Border { Width = 14, Height = 14, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 0, 8, 0), Background = Brush(hex, Colors.White) }, new TextBlock { Text = name } },
+                };
             parent.Items.Add(mi);
         }
         return parent;
-    }
-
-    private static MenuItem MenuEntry(string header, Action click)
-    {
-        var mi = new MenuItem { Header = header };
-        mi.Click += (_, _) => click();
-        return mi;
     }
 
     // ---- helpers -----------------------------------------------------------

@@ -19,6 +19,8 @@ public sealed record BoardPalette(Rgb Text, Rgb Panel, bool IsLight)
     public Rgb Good => IsLight ? new(0x26, 0x5C, 0x31) : new(0x6E, 0xE7, 0xB7);
     public Rgb Warn => IsLight ? new(0x7A, 0x52, 0x00) : new(0xFB, 0xBF, 0x24);
     public Rgb Bad => IsLight ? new(0xA3, 0x24, 0x1D) : new(0xFC, 0xA5, 0xA5);
+    /// <summary>The ring around what has the keyboard's focus.</summary>
+    public Rgb Focus => IsLight ? new(0xB4, 0x53, 0x09) : new(0xFF, 0xD8, 0x4D);
     /// <summary>The outline of today's cell.</summary>
     public Rgb TodayLine => IsLight ? Today : new(0x6A, 0xA5, 0xFF);
     /// <summary>The fill behind today's number, under white text on any board.</summary>

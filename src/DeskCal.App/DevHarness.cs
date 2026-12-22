@@ -474,7 +474,7 @@ internal static class DevHarness
         var list = board.DevDayList() ?? [];
         board.SaveSnapshot(Path.Combine(dir, "cell-list.png"), 1100, 681);
         Check("the day's list has every line", before.Hidden > 0 && list.Count == total && before.Texts.All(list.Contains), $"{list.Count}/{total}");
-        var doneFlags = list.Where(t => t.Contains("할 일")).Select(t => items.GetByDay(key).First(i => t.EndsWith(i.Content, StringComparison.Ordinal)).Done).ToList();
+        var doneFlags = list.Where(t => t.Contains("할 일")).Select(t => items.GetByDay(key).OrderByDescending(i => i.Content.Length).First(i => t.Contains(i.Content)).Done).ToList();
         Check("done lines come last, the stored order stays", doneFlags.SequenceEqual(doneFlags.Order()) && items.GetByDay(key).Select(i => i.Id).SequenceEqual(stored));
 
         var ask = board.EnsureUnlocked;

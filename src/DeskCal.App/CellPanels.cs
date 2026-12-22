@@ -82,6 +82,19 @@ internal sealed class CellPanel : Panel
         Children.Add(more);
     }
 
+    /// <summary>Something at the right end of the first line for the moment, in place of the lunar date. Not shown where "+N" stands there.</summary>
+    internal FrameworkElement? Corner
+    {
+        get => _corner;
+        set
+        {
+            if (_corner is not null) Children.Remove(_corner);
+            _corner = value;
+            if (value is not null) Children.Add(value);
+        }
+    }
+    private FrameworkElement? _corner;
+
     /// <summary>The number of lines left out.</summary>
     internal int Hidden { get; private set; }
 
@@ -101,7 +114,13 @@ internal sealed class CellPanel : Panel
             _more.Text = _capacity > 0 ? $"+{Hidden}개 더" : $"+{Hidden}";
             _more.Measure(line);
         }
-        _head.Taken = Hidden > 0 && _capacity == 0 ? _more.DesiredSize.Width : 0;
+        bool moreAbove = Hidden > 0 && _capacity == 0;
+        if (_corner is not null)
+        {
+            _corner.Visibility = moreAbove ? Visibility.Hidden : Visibility.Visible;
+            _corner.Measure(new Size(available.Width, _head.Height));
+        }
+        _head.Taken = moreAbove ? _more.DesiredSize.Width : _corner?.DesiredSize.Width ?? 0;
         _head.Measure(available);
         for (int i = 0; i < _shown; i++) _lines[i].Measure(line);
         return new Size(0, Math.Min(available.Height, _head.Height + (_shown + (Hidden > 0 && _capacity > 0 ? 1 : 0)) * _lineHeight));
@@ -110,6 +129,7 @@ internal sealed class CellPanel : Panel
     protected override Size ArrangeOverride(Size size)
     {
         _head.Arrange(new Rect(0, 0, size.Width, _head.Height));
+        _corner?.Arrange(new Rect(Math.Max(0, size.Width - _corner.DesiredSize.Width), 0, _corner.DesiredSize.Width, _head.Height));
         for (int i = 0; i < _shown; i++) _lines[i].Arrange(new Rect(0, _head.Height + i * _lineHeight, size.Width, _lineHeight));
         if (Hidden > 0)
             _more.Arrange(_capacity > 0

@@ -25,6 +25,7 @@ public class BoardPaletteTests
         foreach (var (name, c) in new[] { ("text", p.Text), ("muted", p.Muted), ("off", p.OffDay), ("saturday", p.Saturday), ("holiday", p.Holiday), ("term", p.Term), ("festival", p.Festival), ("link", p.Link), ("good", p.Good), ("warn", p.Warn), ("bad", p.Bad) })
             Assert.True(c.Contrast(behind) >= 4.5, $"{name} {c}: {c.Contrast(behind):0.00}");
         Assert.True(p.TodayLine.Contrast(behind) >= 3, $"today {p.TodayLine.Contrast(behind):0.00}");
+        Assert.True(p.Focus.Contrast(behind) >= 3, $"focus {p.Focus.Contrast(behind):0.00}");
         Assert.True(new Rgb(255, 255, 255).Contrast(BoardPalette.Today) >= 4.5);
     }
 
