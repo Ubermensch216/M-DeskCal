@@ -1555,9 +1555,9 @@ public partial class MainWindow : Window
         if (grid.HasWeekNumbers) GridHost.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         for (int c = 0; c < grid.Columns; c++) GridHost.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         GridHost.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = NotePanelView.WeekdayRow });
-        // Single-line modes: rows hug their content instead of stretching over the whole window.
-        var rowHeight = grid.Rows.Count == 1 ? GridLength.Auto : new GridLength(1, GridUnitType.Star);
-        foreach (var _ in grid.Rows) GridHost.RowDefinitions.Add(new RowDefinition { Height = rowHeight });
+        // Single-line modes: rows hug their content instead of stretching over the whole window. Otherwise this week gets more room than the others.
+        foreach (var row in grid.Rows)
+            GridHost.RowDefinitions.Add(new RowDefinition { Height = grid.Rows.Count == 1 ? GridLength.Auto : new GridLength(row.Cells.Any(c => c.IsToday) ? 1.25 : 1, GridUnitType.Star) });
 
         double headerSize = Math.Max(9, s.FontSize - 2);
         for (int c = 0; c < grid.Columns; c++)
@@ -1569,20 +1569,22 @@ public partial class MainWindow : Window
                 Text = culture.DateTimeFormat.GetAbbreviatedDayName(dow),
                 Foreground = !isOff ? muted : dow == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off, FontFamily = font, FontSize = headerSize,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(s.CellGap / 2.0 + CellInset, 0, 0, 6),      // above the day numbers
+                Margin = new Thickness(s.CellGap / 2.0 + CellLine + CellInset, 0, 0, 6),      // above the day numbers
             }, 0, c + colOffset);
         }
-        // hairline under the weekday labels: separates the header from the day grid
-        var rule = new Border
+        // hairlines under the weekday labels and between the weeks, and a faint band behind this week
+        void Across(int row, FrameworkElement e)
         {
-            Height = 1, VerticalAlignment = VerticalAlignment.Bottom, IsHitTestVisible = false,
-            Background = UiColors.Frozen(_palette.Text, 0x22),
-            Margin = new Thickness(s.CellGap / 2.0, 0, s.CellGap / 2.0, 0),
-        };
-        Grid.SetRow(rule, 0);
-        Grid.SetColumn(rule, colOffset);
-        Grid.SetColumnSpan(rule, grid.Columns);
-        GridHost.Children.Add(rule);
+            e.IsHitTestVisible = false;
+            e.Margin = new Thickness(s.CellGap / 2.0, 0, s.CellGap / 2.0, 0);
+            Grid.SetColumnSpan(e, grid.Columns);
+            Place(e, row, colOffset);
+        }
+        for (int r = 0; r <= grid.Rows.Count; r++)
+        {
+            if (r > 0 && grid.Rows.Count > 1 && grid.Rows[r - 1].Cells.Any(c => c.IsToday)) Across(r, new Border { Background = UiColors.Frozen(_palette.Text, 0x0A) });
+            if (r < grid.Rows.Count) Across(r, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Background = UiColors.Frozen(_palette.Text, 0x22) });
+        }
 
         bool dense = grid.Columns > 7;                // single-line modes: narrow cells
         double dayFont = dense ? Math.Max(9, s.FontSize - 3) : s.FontSize;
@@ -1822,10 +1824,10 @@ public partial class MainWindow : Window
         var border = new Border
         {
             Margin = new Thickness(s.CellGap / 2.0),
-            CornerRadius = new CornerRadius(6),
+            CornerRadius = new CornerRadius(7),
             Background = Brushes.Transparent,          // transparent (not null) so empty cells are clickable
-            BorderBrush = isHighlighted ? Brush("#FFC857", Colors.Gold) : Brushes.Transparent,
-            BorderThickness = new Thickness(isHighlighted ? 2 : 0),
+            BorderBrush = isHighlighted ? Brush("#FFC857", Colors.Gold) : cell.IsToday ? UiColors.Frozen(_palette.TodayLine) : Brushes.Transparent,
+            BorderThickness = new Thickness(CellLine),
             ClipToBounds = true,
         };
         if (cell.IsBlank) return border;
@@ -1838,18 +1840,14 @@ public partial class MainWindow : Window
             border.Background = new SolidColorBrush(WithAlpha(cc, 0x66));
         else if (isHighlighted)
             border.Background = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xC8, 0x57));
+        else if (cell.IsToday)
+            border.Background = UiColors.Frozen(BoardPalette.Today, 0x33);
         else if (isDayOffCell && !string.IsNullOrWhiteSpace(s.HolidayBgColor))
         {
             var hc = UiColors.Parse(s.HolidayBgColor, Colors.Transparent);
             if (hc.A > 0) border.Background = new SolidColorBrush(WithAlpha(hc, 0x44));
         }
 
-        if (cell.IsToday && !isHighlighted)
-        {
-            // today: highlight the cell border only, keeping the same background as normal cells
-            border.BorderBrush = UiColors.Frozen(_palette.TodayLine);
-            border.BorderThickness = new Thickness(1.5);
-        }
         if (dense || s.Mode is DisplayMode.SingleLine or DisplayMode.SingleLineFloating) border.MinHeight = size * 2.4;
 
         // "M/d" on the 1st only where the view can span months; a fixed month needs no label.
@@ -1858,7 +1856,7 @@ public partial class MainWindow : Window
             ? $"{cell.Date.Month}/{cell.Date.Day}"
             : cell.Date.Day.ToString(CultureInfo.InvariantCulture);
 
-        WpfBrush numberBrush = isHoliday ? UiColors.Frozen(_palette.Holiday) : !s.ShowOffDays || !cell.IsOffDay ? text
+        WpfBrush numberBrush = isHoliday ? UiColors.Frozen(_palette.Holiday) : !s.ShowOffDays || !cell.IsOffDay ? (cell.Date < _renderedToday ? UiColors.Frozen(_palette.Muted) : text)
             : cell.Date.DayOfWeek == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off;
 
         var number = new TextBlock
@@ -1880,7 +1878,7 @@ public partial class MainWindow : Window
             {
                 Background = UiColors.Frozen(BoardPalette.Today), Child = number,
                 MinWidth = Math.Round(size * 1.85), Height = Math.Round(size * 1.45), CornerRadius = new CornerRadius(size * 0.75),
-                Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(3, 0, 0, 0),
+                Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(1, 0, 0, 0),
             };
         }
 
@@ -1933,7 +1931,7 @@ public partial class MainWindow : Window
         border.MouseEnter += (_, _) => { if (!_editMode && !IsDragging) border.Background = hoverBg; };
         border.MouseLeave += (_, _) => { if (!IsDragging) border.Background = restBg; };
         _cells[cell.Date] = border;
-        _cellVisuals[cell.Date] = new CellVisual(border, restBg, border.BorderBrush, border.BorderThickness);
+        _cellVisuals[cell.Date] = new CellVisual(border, restBg, border.BorderBrush);
         return border;
     }
 
@@ -1961,8 +1959,8 @@ public partial class MainWindow : Window
         return lines;
     }
 
-    /// <summary>How far the day numbers are from the edge of their cell.</summary>
-    private const double CellInset = 7;
+    /// <summary>The width of a cell's outline, which is there but unseen except on today, and how far the day numbers are from it.</summary>
+    private const double CellLine = 2, CellInset = 5;
 
     /// <summary>The first line of a cell: day number, one name (holiday, else solar term, else memorial day), lunar date.</summary>
     private CellHead MakeHead(TextBlock number, FrameworkElement mark, DayInfo? info, BoardSettings s, FontFamily font, double size)
@@ -1998,7 +1996,8 @@ public partial class MainWindow : Window
 
     private FrameworkElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size)
     {
-        if (occ.Event.Done) text = UiColors.Frozen(_palette.Muted);
+        bool past = day < _renderedToday, routine = !occ.IsMultiDay && RecurrenceRule.From(occ.Event).IsRoutine;
+        if (occ.Event.Done || past || routine) text = UiColors.Frozen(_palette.Muted);
         var tags = _eventTags.TryGetValue(occ.Event.Id, out var tl) ? tl : null;
         bool masked = IsMaskedPrivate(tags);
         var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
@@ -2025,7 +2024,7 @@ public partial class MainWindow : Window
         if (time is not null)
         {
             // the start time is the scan key of a day: semibold and tabular so times line up across cells
-            var tr = new Run(time + " ") { FontWeight = FontWeights.SemiBold };
+            var tr = new Run(time + " ") { FontWeight = routine ? FontWeights.Normal : FontWeights.SemiBold };
             Typography.SetNumeralAlignment(tr, FontNumeralAlignment.Tabular);
             tb.Inlines.Add(tr);
         }
@@ -2038,7 +2037,7 @@ public partial class MainWindow : Window
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (day == occ.Date && occ.Event.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))      // it counts to the first day
             marks.Children.Add(new TextBlock { Text = dday, Foreground = text, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
-        if (repeating) marks.Children.Add(LineMark("\uE8EE", "반복 일정", size));
+        if (repeating && !routine) marks.Children.Add(LineMark("\uE8EE", "반복 일정", size));
         if (_settings.ShowReminderMark && _eventsWithReminder.Contains(occ.Event.Id))
             marks.Children.Add(LineMark("\uEA8F", "알림 설정됨", size));
 
@@ -2069,11 +2068,11 @@ public partial class MainWindow : Window
             child = tb;
         }
 
-        // a soft chip in the event's own colour (left bar + faint tint); a done event drops the tint
-        var tint = done ? Brushes.Transparent : new SolidColorBrush(WithAlpha(color.Color, 0x38));
+        // a soft chip in the event's own colour (left bar + faint tint): fainter on past days, none for a done event or an everyday routine
+        var tint = done || routine ? Brushes.Transparent : new SolidColorBrush(WithAlpha(color.Color, (byte)(past ? 0x17 : 0x38)));
         var row = new Border
         {
-            Margin = new Thickness(4, _settings.LineGap, 3, 0), Padding = new Thickness(4, 0, 4, 0), CornerRadius = new CornerRadius(4),
+            Margin = new Thickness(1, _settings.LineGap, 1, 0), Padding = new Thickness(3, 0, 4, 0), CornerRadius = new CornerRadius(1, 4, 4, 1),
             BorderBrush = color, BorderThickness = new Thickness(3, 0, 0, 0), Background = tint,
             Cursor = System.Windows.Input.Cursors.Hand,
             Child = child,
@@ -2198,7 +2197,7 @@ public partial class MainWindow : Window
         var row = new Grid();
         var line = new Border
         {
-            Margin = new Thickness(4, s.LineGap, 3, 0), Padding = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(4), Child = row,
+            Margin = new Thickness(1, s.LineGap, 1, 0), Padding = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(4), Child = row,
             Background = item.BgColor is { } bgHex ? new SolidColorBrush(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x3D)) : Brushes.Transparent,
         };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -2294,7 +2293,7 @@ public partial class MainWindow : Window
         var target = new Border
         {
             Child = mark, MinWidth = Math.Max(24, size * 1.85), Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand,
-            Margin = new Thickness(-4, -_settings.LineGap, 0, 0), Padding = new Thickness(0, _settings.LineGap, 0, 0),      // over the gap above the line too
+            Margin = new Thickness(0, -_settings.LineGap, 0, 0), Padding = new Thickness(0, _settings.LineGap, 0, 0),      // over the gap above the line too
             ToolTip = item.IsJournal ? "주제 일지 (클릭: 평점·수치 편집)" : item.Done ? "완료 해제" : "완료로 표시",
         };
         bool pressed = false;
@@ -2360,7 +2359,7 @@ public partial class MainWindow : Window
 
     // ---- drag and drop -----------------------------------------------------
 
-    private sealed record CellVisual(Border Border, WpfBrush Background, WpfBrush BorderBrush, Thickness BorderThickness);
+    private sealed record CellVisual(Border Border, WpfBrush Background, WpfBrush BorderBrush);
 
     private sealed class DragState(
         Item? item,
@@ -2494,7 +2493,6 @@ public partial class MainWindow : Window
             bool primary = d == dst;
             vis.Border.Background = primary ? DragDropFillPrimary : DragDropFillSpan;
             vis.Border.BorderBrush = primary ? DragDropBorderPrimary : DragDropBorderSpan;
-            vis.Border.BorderThickness = new Thickness(primary ? 2 : 1.5);
             _dragHighlightedDates.Add(d);
         }
     }
@@ -2507,7 +2505,6 @@ public partial class MainWindow : Window
             {
                 vis.Border.Background = vis.Background;
                 vis.Border.BorderBrush = vis.BorderBrush;
-                vis.Border.BorderThickness = vis.BorderThickness;
             }
         }
         _dragHighlightedDates.Clear();

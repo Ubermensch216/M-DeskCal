@@ -403,4 +403,14 @@ public class BoardSettingsStoreTests
         Assert.Equal(11, f.Settings.GetInt("board.x", 0));
         Assert.Equal(11, f.Settings.GetInt("board.h", 0));
     }
+
+    [Theory]
+    [InlineData(RepeatKind.Weekday, 1, true)]
+    [InlineData(RepeatKind.LegalWorkDay, 1, true)]
+    [InlineData(RepeatKind.Daily, 1, true)]
+    [InlineData(RepeatKind.Daily, 3, false)]
+    [InlineData(RepeatKind.Weekly, 1, false)]
+    [InlineData(RepeatKind.None, 1, false)]
+    public void Only_what_is_on_every_working_day_is_routine(RepeatKind kind, int interval, bool routine) =>
+        Assert.Equal(routine, new RecurrenceRule { Kind = kind, Interval = interval }.IsRoutine);
 }
