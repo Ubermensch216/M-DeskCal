@@ -34,7 +34,7 @@ internal sealed class NotePanelView : Border
     private BoardSettings _settings = new();
     private Rgb _behind;
 
-    private readonly TextBlock _header = new() { Text = "메모", FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
+    private readonly TextBlock _header = new() { Text = "메모", FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(10, 0, 0, 6) };
     private readonly Border _rule = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
 
     public NotePanelView()

@@ -1564,7 +1564,7 @@ public partial class MainWindow : Window
                 Text = culture.DateTimeFormat.GetAbbreviatedDayName(dow),
                 Foreground = !isOff ? muted : dow == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off, FontFamily = font, FontSize = headerSize,
                 FontWeight = FontWeights.SemiBold,
-                HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6),
+                Margin = new Thickness(s.CellGap / 2.0 + CellInset, 0, 0, 6),      // above the day numbers
             }, 0, c + colOffset);
         }
         // hairline under the weekday labels: separates the header from the day grid
@@ -1736,7 +1736,6 @@ public partial class MainWindow : Window
         if (cell.IsBlank) return border;
 
         var info = _calendar?.Get(cell.Date);
-        var holidayBrush = UiColors.Frozen(_palette.Holiday);
         bool isHoliday = s.ShowHolidays && info?.IsDayOff == true;
         bool isDayOffCell = isHoliday || (s.ShowOffDays && cell.IsOffDay);
 
@@ -1764,16 +1763,16 @@ public partial class MainWindow : Window
             ? $"{cell.Date.Month}/{cell.Date.Day}"
             : cell.Date.Day.ToString(CultureInfo.InvariantCulture);
 
-        WpfBrush numberBrush = isHoliday ? holidayBrush : !s.ShowOffDays || !cell.IsOffDay ? text
+        WpfBrush numberBrush = isHoliday ? UiColors.Frozen(_palette.Holiday) : !s.ShowOffDays || !cell.IsOffDay ? text
             : cell.Date.DayOfWeek == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off;
 
         var number = new TextBlock
         {
-            Text = label, FontFamily = font, FontSize = size,
+            Text = label, FontFamily = font, FontSize = size, FontWeight = FontWeights.SemiBold,
             Foreground = numberBrush,
-            Margin = new Thickness(6, 4, 0, 0),
+            Margin = new Thickness(CellInset, 0, 0, 0),
         };
-        UIElement head = number;
+        FrameworkElement head = number;
         if (cell.IsToday && !dense)
         {
             // today's number sits on a filled accent pill: the strongest mark on the board, found at a glance
@@ -1785,14 +1784,13 @@ public partial class MainWindow : Window
             head = new Border
             {
                 Background = UiColors.Frozen(BoardPalette.Today), Child = number,
-                MinWidth = size * 1.4, Height = size * 1.4, CornerRadius = new CornerRadius(size * 0.7),
-                Padding = new Thickness(4, 0, 4, 0), Margin = new Thickness(3, 1, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Left,
+                MinWidth = Math.Round(size * 1.85), Height = Math.Round(size * 1.45), CornerRadius = new CornerRadius(size * 0.75),
+                Padding = new Thickness(5, 0, 5, 0), Margin = new Thickness(3, 0, 0, 0),
             };
         }
 
         var stack = new StackPanel { Opacity = cell.InAnchorMonth ? 1.0 : 0.42 };
-        stack.Children.Add(!dense && info is not null ? WithAnnotations(head, info, s, holidayBrush, font, size) : head);
+        stack.Children.Add(dense ? head : MakeHead(number, head, info, s, font, size));
 
         var shown = s.ShowCompleted ? items : items.Where(i => !i.Done).ToList();
         if (s.MoveDoneToBottom) shown = shown.OrderBy(i => i.Done).ToList();   // stable: keeps the written order inside each group
@@ -1856,54 +1854,32 @@ public partial class MainWindow : Window
     }
 
 
-    /// <summary>The head row of a cell: day number on the left, lunar date on the right, and one name in between
-    /// (holiday, else solar term, else memorial day).</summary>
-    private UIElement WithAnnotations(UIElement head, DayInfo info, BoardSettings s, WpfBrush holidayBrush, FontFamily font, double size)
+    /// <summary>How far the day numbers are from the edge of their cell.</summary>
+    private const double CellInset = 7;
+
+    /// <summary>The first line of a cell: day number, one name (holiday, else solar term, else memorial day), lunar date.</summary>
+    private CellHead MakeHead(TextBlock number, FrameworkElement mark, DayInfo? info, BoardSettings s, FontFamily font, double size)
     {
-        double small = Math.Max(8.5, size - 6);
-        var dock = new DockPanel();
-
-        if (s.ShowLunar && info.Lunar is { } lunar)
+        TextBlock Small(string text, Rgb color, FontWeight weight) => new()
         {
-            var l = new TextBlock
-            {
-                Text = lunar.ToShortString(), FontFamily = font, FontSize = small, Foreground = UiColors.Frozen(_palette.Muted),
-                Margin = new Thickness(0, 5, 5, 0), VerticalAlignment = VerticalAlignment.Top,
-            };
-            DockPanel.SetDock(l, Dock.Right);
-            dock.Children.Add(l);
-        }
-
-        DockPanel.SetDock(head, Dock.Left);
-        dock.Children.Add(head);
-
-        (string Text, WpfBrush Brush)? name =
-            s.ShowHolidays && info.HolidayName is { } hn ? (hn, holidayBrush)
-            : s.ShowSolarTerms && info.Term is { } t ? (t.Name, UiColors.Frozen(_palette.Term))
-            : s.ShowFestivals && info.FestivalName is { } fn ? (fn, UiColors.Frozen(_palette.Festival))
+            Text = text, FontFamily = font, FontSize = NotePanel.SmallSize(size), Foreground = UiColors.Frozen(color), FontWeight = weight, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        var name = s.ShowHolidays && info?.HolidayName is { } hn ? Small(hn, _palette.Holiday, FontWeights.SemiBold)
+            : s.ShowSolarTerms && info?.Term is { } t ? Small(t.Name, _palette.Term, FontWeights.SemiBold)
+            : s.ShowFestivals && info?.FestivalName is { } fn ? Small(fn, _palette.Festival, FontWeights.SemiBold)
             : null;
-        dock.LastChildFill = false;
-        if (name is not { } n) return dock;
-
-        // The name gets its own line so long names ("부처님오신날", "설날 대체공휴일") are not cut off.
-        var rows = new StackPanel();
-        rows.Children.Add(dock);
-        rows.Children.Add(new TextBlock
-        {
-            Text = n.Text, FontFamily = font, FontSize = small, Foreground = n.Brush,
-            TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 0, 2, 1),
-        });
-        return rows;
+        var lunar = s.ShowLunar && info?.Lunar is { } l ? Small(l.ToShortString(), _palette.Muted, FontWeights.Normal) : null;
+        return new CellHead(number, mark, name, lunar) { Height = Math.Round(size * 1.5) };
     }
 
     private static readonly SolidColorBrush DefaultEventBrush = Brush("#9CC9FF", Colors.LightSkyBlue);
 
-    /// <summary>The "reminder set" mark at the end of a line: a vector bell glyph in the line's colour (not an emoji, which
-    /// renders in its own palette and size on every Windows build).</summary>
-    private static TextBlock ReminderMark(WpfBrush fg, double size) => new()
+    /// <summary>A small mark at the end of a line (repeats, reminder set): a glyph of the icon font, not an emoji, which renders in its own
+    /// palette and size on every Windows build.</summary>
+    private TextBlock LineMark(string glyph, string tip, double size) => new()
     {
-        Text = "", FontFamily = IconFont, Foreground = fg, FontSize = Math.Max(8.0, size - 2.0),
-        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0), ToolTip = "알림 설정됨",
+        Text = glyph, FontFamily = IconFont, Foreground = UiColors.Frozen(_palette.Muted), FontSize = Math.Max(8.0, size - 2.0),
+        VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(5, 0, 0, 0), ToolTip = tip,
     };
 
     /// <summary>An event inside a day cell: coloured left bar, time (first day only), title, done/repeat/D-day/reminder marks.</summary>
@@ -1936,7 +1912,8 @@ public partial class MainWindow : Window
         tb.Inlines.Add(new Run(donePrefix + lead));
         if (!masked && primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Icon && !string.IsNullOrEmpty(primaryTag.Icon))
             tb.Inlines.Add(new Run(primaryTag.Icon + " "));
-        else if (!masked && primaryTag is not null && (_settings.TagDisplay == TagCellDisplay.ColorDot || (_settings.TagDisplay == TagCellDisplay.Icon && string.IsNullOrEmpty(primaryTag.Icon))))
+        else if (!masked && primaryTag is not null && _settings.TagDisplay is TagCellDisplay.ColorDot or TagCellDisplay.Icon
+                 && occ.Event.Color is { } own && !own.Equals(primaryTag.Color, StringComparison.OrdinalIgnoreCase))      // else the bar has the topic's colour
             tb.Inlines.Add(new Run("● ") { Foreground = Brush(primaryTag.Color, Colors.LightSkyBlue), FontSize = Math.Max(7.5, size - 2.5) });
         if (time is not null)
         {
@@ -1947,23 +1924,6 @@ public partial class MainWindow : Window
         }
         tb.Inlines.Add(new Run(masked ? "🔒 비공개 일정" : occ.Event.Title));
 
-        UIElement mainCol;
-        if (repeating)
-        {
-            var panel = new InlineTrailingPanel { Gap = 4 };
-            panel.Children.Add(tb);
-            panel.Children.Add(new TextBlock
-            {
-                Text = "\uE8EE", Foreground = text, FontFamily = IconFont,
-                FontSize = Math.Max(8.0, size - 2.0), ToolTip = "반복 일정",
-            });
-            mainCol = panel;
-        }
-        else
-        {
-            mainCol = tb;
-        }
-
         Border? leadingChip = !masked && primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Chip
             ? CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), text, font, done ? 0.5 : 1.0)
             : null;
@@ -1971,8 +1931,9 @@ public partial class MainWindow : Window
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         if (day == occ.Date && occ.Event.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))      // it counts to the first day
             marks.Children.Add(new TextBlock { Text = dday, Foreground = text, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
+        if (repeating) marks.Children.Add(LineMark("\uE8EE", "반복 일정", size));
         if (_settings.ShowReminderMark && _eventsWithReminder.Contains(occ.Event.Id))
-            marks.Children.Add(ReminderMark(text, size));
+            marks.Children.Add(LineMark("\uEA8F", "알림 설정됨", size));
 
         UIElement child;
         if (leadingChip is not null || marks.Children.Count > 0)
@@ -1986,8 +1947,8 @@ public partial class MainWindow : Window
                 g.Children.Add(leadingChip);
             }
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            Grid.SetColumn(mainCol, col++);
-            g.Children.Add(mainCol);
+            Grid.SetColumn(tb, col++);
+            g.Children.Add(tb);
             if (marks.Children.Count > 0)
             {
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -1998,15 +1959,15 @@ public partial class MainWindow : Window
         }
         else
         {
-            child = mainCol;
+            child = tb;
         }
 
         // a soft chip in the event's own colour (left bar + faint tint); a done event drops the tint
-        var tint = done ? Brushes.Transparent : new SolidColorBrush(WithAlpha(color.Color, 0x24));
+        var tint = done ? Brushes.Transparent : new SolidColorBrush(WithAlpha(color.Color, 0x38));
         var row = new Border
         {
-            Margin = new Thickness(4, _settings.LineGap, 3, 0), Padding = new Thickness(4, 0, 3, 0), CornerRadius = new CornerRadius(3),
-            BorderBrush = color, BorderThickness = new Thickness(2.5, 0, 0, 0), Background = tint,
+            Margin = new Thickness(4, _settings.LineGap, 3, 0), Padding = new Thickness(4, 0, 4, 0), CornerRadius = new CornerRadius(4),
+            BorderBrush = color, BorderThickness = new Thickness(3, 0, 0, 0), Background = tint,
             Cursor = System.Windows.Input.Cursors.Hand,
             Child = child,
         };
@@ -2127,10 +2088,11 @@ public partial class MainWindow : Window
 
     private UIElement MakeLine(Item item, int number, BoardSettings s, WpfBrush defaultText, FontFamily font, double size, DateOnly date)
     {
-        var row = new Grid
+        var row = new Grid();
+        var line = new Border
         {
-            Margin = new Thickness(4, s.LineGap, 2, 0),
-            Background = item.BgColor is { } bgHex ? new SolidColorBrush(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x66)) : Brushes.Transparent,
+            Margin = new Thickness(4, s.LineGap, 3, 0), Padding = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(4), Child = row,
+            Background = item.BgColor is { } bgHex ? new SolidColorBrush(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x3D)) : Brushes.Transparent,
         };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -2169,23 +2131,6 @@ public partial class MainWindow : Window
             TextDecorations = item.Done ? TextDecorations.Strikethrough : null,
         };
 
-        UIElement textCol;
-        if (item.SeriesId is not null)
-        {
-            var p = new InlineTrailingPanel { Gap = 4 };
-            p.Children.Add(t);
-            p.Children.Add(new TextBlock
-            {
-                Text = "\uE8EE", Foreground = fg, FontFamily = IconFont,
-                FontSize = Math.Max(8.0, size - 2.0),
-                ToolTip = "반복 항목",
-            });
-            textCol = p;
-        }
-        else
-        {
-            textCol = t;
-        }
         if (primaryTag is not null && !masked && s.TagDisplay == TagCellDisplay.Chip)
         {
             var chip = CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), defaultText, font, item.Done ? 0.45 : 1.0);
@@ -2193,8 +2138,8 @@ public partial class MainWindow : Window
             row.Children.Add(chip);
         }
 
-        Grid.SetColumn(textCol, 2);
-        row.Children.Add(textCol);
+        Grid.SetColumn(t, 2);
+        row.Children.Add(t);
 
         // small marks at the right end of the line: journal rating/value, D-day label, reminder bell
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -2207,25 +2152,26 @@ public partial class MainWindow : Window
         }
         if (item.CountdownId is { } cdId && _countdownLabels.TryGetValue(cdId, out var dday))
             marks.Children.Add(new TextBlock { Text = dday, Foreground = fg, FontFamily = font, FontSize = size - 1, FontWeight = FontWeights.SemiBold, Margin = new Thickness(4, 0, 0, 0), ToolTip = "기념일까지 카운트다운" });
+        if (item.SeriesId is not null) marks.Children.Add(LineMark("\uE8EE", "반복 항목", size));
         if (s.ShowReminderMark && _itemsWithReminder.Contains(item.Id))
-            marks.Children.Add(ReminderMark(fg, size));
+            marks.Children.Add(LineMark("\uEA8F", "알림 설정됨", size));
         if (marks.Children.Count > 0)
         {
             Grid.SetColumn(marks, 3);
             row.Children.Add(marks);
         }
 
-        if (IsDraggedItem(item)) row.Opacity = 0.35;
+        if (IsDraggedItem(item)) line.Opacity = 0.35;
         string dragLabel = masked ? "🔒 비공개 항목" : item.Content;
         var dragAccent = tagBrush ?? (item.TextColor is not null ? fg : DefaultEventBrush);
-        row.MouseLeftButtonDown += (_, e) =>
+        line.MouseLeftButtonDown += (_, e) =>
         {
             if (_editMode || _contentHidden) return;
             if (e.ClickCount >= 2) { CancelDrag(); return; }    // let double-click bubble to the cell to open the day editor
-            if (e.ClickCount == 1) BeginDragPending(new DragState(item, null, date, e.GetPosition(Root), dragLabel, dragAccent, false, row));
+            if (e.ClickCount == 1) BeginDragPending(new DragState(item, null, date, e.GetPosition(Root), dragLabel, dragAccent, false, line));
         };
-        row.ContextMenu = BuildItemMenu(item, date);
-        return row;
+        line.ContextMenu = BuildItemMenu(item, date);
+        return line;
     }
 
     private static readonly Geometry CheckMark = Geometry.Parse("M0,4 L4,8 L11,0");

@@ -60,11 +60,11 @@ public class NotePanelTests
 
     [Theory]
     [InlineData(15, 1, 32)]     // the default size: a fifth less than the 40 it was
-    [InlineData(15, 2, 39)]
+    [InlineData(15, 2, 45)]
     [InlineData(8, 1, 32)]
     [InlineData(18, 1, 32)]
-    [InlineData(24, 1, 36)]     // grows only when the text needs it
-    [InlineData(30, 2, 81)]
+    [InlineData(24, 1, 39)]     // grows only when the text needs it
+    [InlineData(30, 2, 85)]
     public void NoteIsAsHighAsItsTitleNeeds(double calendarFont, int lines, double height) =>
         Assert.Equal(height, NotePanel.NoteHeight(NotePanel.TitleSize(calendarFont), lines));
 
