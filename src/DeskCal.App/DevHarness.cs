@@ -283,7 +283,7 @@ internal static class DevHarness
         var today = DateOnly.FromDateTime(DateTime.Today);
 
         // --- notes
-        var n1 = notes.Add("장보기", "우유\n빵\n달걀"); notes.SetColor(n1.Id, "#FFE066");
+        var n1 = notes.Add("장보기", "우유\n빵\n달걀"); notes.SetColor(n1.Id, "#FFE066"); notes.SetPinned(n1.Id, true);
         notes.Update(n1.Id, "장보기", "우유\n빵\n달걀\n치즈");
         var n2 = notes.Add("회의 메모", "안건 1. 일정 점검\n안건 2. 예산");
         NotesWindow.Snapshot(notes, history, Path.Combine(dir, "m9-notes.png"));

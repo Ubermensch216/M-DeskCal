@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -43,6 +45,7 @@ internal sealed class NotesWindow : Window
         Template = MultilineTextBoxTemplate(),
     };
     private readonly ComboBox _color = new() { MinWidth = 96 };
+    private readonly ToggleButton _pin = PinButton(34, 17);
     private readonly TextBlock _status = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 0, 0) };
     private readonly TextBlock _syncNote = new() { Foreground = ModernUi.MutedBrush, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed };
     private readonly Border _syncBtn;
@@ -132,7 +135,9 @@ internal sealed class NotesWindow : Window
         DockPanel.SetDock(_color, Dock.Right);
         _color.Margin = new Thickness(8, 0, 0, 0);
         var titleWrap = WithPlaceholder(_title, "제목");
-        top.Children.Add(_color); top.Children.Add(titleWrap);
+        DockPanel.SetDock(_pin, Dock.Right);
+        _pin.Margin = new Thickness(8, 0, 0, 0);
+        top.Children.Add(_pin); top.Children.Add(_color); top.Children.Add(titleWrap);
 
         var textWrap = WithPlaceholder(_text, "내용을 입력하세요…", new Thickness(11, 9, 11, 0), VerticalAlignment.Top);
         textWrap.Margin = new Thickness(0, 8, 0, 0);
@@ -175,6 +180,7 @@ internal sealed class NotesWindow : Window
             _notes.SetColor(_currentId, (_color.SelectedItem as ComboBoxItem)?.Tag as string);
             Reload(_currentId);
         };
+        _pin.Click += (_, _) => { if (_currentId is not null) SetPinned(_currentId, _pin.IsChecked == true); };
         Closing += (_, _) => SaveCurrent();
         PreviewKeyDown += (_, e) => { if (e.Key == Key.S && Keyboard.Modifiers == ModifierKeys.Control) { e.Handled = true; SaveCurrent(announce: true); } };
 
@@ -281,6 +287,48 @@ internal sealed class NotesWindow : Window
         return grid;
     }
 
+    private void SetPinned(string id, bool pinned)
+    {
+        _notes.SetPinned(id, pinned);
+        Reload(_currentId);
+    }
+
+    /// <summary>The "show on the calendar" pin: an outline when off, filled in the accent colour when on.</summary>
+    private static ToggleButton PinButton(double size, double iconSize)
+    {
+        var icon = ModernUi.FlatIcon(ModernUi.Icons.Pin, null, iconSize);
+        var bd = new FrameworkElementFactory(typeof(Border), "bd");
+        bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(System.Windows.Controls.Control.BackgroundProperty));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        content.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        bd.AppendChild(content);
+        var template = new ControlTemplate(typeof(ToggleButton)) { VisualTree = bd };
+        var hover = new Trigger { Property = IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, ModernUi.HoverBrush, "bd"));
+        template.Triggers.Add(hover);
+        var disabled = new Trigger { Property = IsEnabledProperty, Value = false };
+        disabled.Setters.Add(new Setter(OpacityProperty, 0.4));
+        template.Triggers.Add(disabled);
+
+        var btn = new ToggleButton { Width = size, Height = size, Content = icon, Template = template, Cursor = System.Windows.Input.Cursors.Hand };
+        AutomationProperties.SetName(btn, "달력에 표시");
+        void Paint()
+        {
+            bool on = btn.IsChecked == true;
+            var path = (Path)icon.Child;
+            path.Stroke = on ? ModernUi.AccentBrush : ModernUi.MutedBrush;
+            path.Fill = on ? ModernUi.AccentBrush : Brushes.Transparent;
+            btn.Background = on ? ModernUi.AccentSoftBrush : Brushes.Transparent;
+            btn.ToolTip = on ? "달력에 표시 중 (누르면 해제)" : "달력에 표시";
+        }
+        btn.Checked += (_, _) => Paint();
+        btn.Unchecked += (_, _) => Paint();
+        Paint();
+        return btn;
+    }
+
     private static ControlTemplate MultilineTextBoxTemplate()
     {
         var bd = new FrameworkElementFactory(typeof(Border), "bd");
@@ -332,7 +380,14 @@ internal sealed class NotesWindow : Window
             info.Children.Add(new TextBlock { Text = n.Title.Length > 0 ? n.Title : "(제목 없음)", FontWeight = FontWeights.SemiBold, Foreground = ModernUi.InkBrush, TextTrimming = TextTrimming.CharacterEllipsis });
             info.Children.Add(new TextBlock { Text = FirstLine(n.Content), Foreground = ModernUi.MutedBrush, FontSize = 11.5, TextTrimming = TextTrimming.CharacterEllipsis });
             info.Children.Add(new TextBlock { Text = DateTimeOffset.FromUnixTimeMilliseconds(n.UpdatedAt).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture), Foreground = ModernUi.MutedBrush, FontSize = 10.5 });
-            row.Children.Add(bar); row.Children.Add(info);
+            var pin = PinButton(26, 14);
+            pin.IsChecked = n.Pinned;
+            pin.Focusable = false;      // the pin next to the title is the keyboard's way to it
+            pin.VerticalAlignment = VerticalAlignment.Top;
+            pin.Click += (_, _) => SetPinned(n.Id, pin.IsChecked == true);
+            DockPanel.SetDock(pin, Dock.Right);
+            row.Children.Add(bar); row.Children.Add(pin); row.Children.Add(info);
+            if (n.Id == _currentId) _pin.IsChecked = n.Pinned;
             var item = new ListBoxItem { Content = row, Tag = n };
             _list.Items.Add(item);
             if (n.Id == select) item.IsSelected = true;
@@ -348,7 +403,8 @@ internal sealed class NotesWindow : Window
         _currentId = n?.Id;
         _loadedTitle = _title.Text = n?.Title ?? "";
         _loadedText = _text.Text = n?.Content ?? "";
-        _title.IsEnabled = _text.IsEnabled = _color.IsEnabled = n is not null;
+        _title.IsEnabled = _text.IsEnabled = _color.IsEnabled = _pin.IsEnabled = n is not null;
+        _pin.IsChecked = n?.Pinned ?? false;
         _color.SelectedIndex = Math.Max(0, _color.Items.OfType<ComboBoxItem>().ToList().FindIndex(i => string.Equals(i.Tag as string, n?.Color, StringComparison.OrdinalIgnoreCase)) + 1);
         _status.Text = n is null ? "  메모를 고르거나 '새 메모'를 누르세요." : "";
         _loading = false;
