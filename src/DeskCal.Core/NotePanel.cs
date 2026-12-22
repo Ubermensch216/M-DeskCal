@@ -3,9 +3,8 @@ namespace DeskCal.Core;
 /// <summary>The memo panel beside the calendar board: which memos it shows and where it goes.</summary>
 public static class NotePanel
 {
-    /// <summary>The one place that decides whether a memo is on the panel.</summary>
-    // shortcut: every memo with any text is shown, until Note.Pinned exists (schema v13); then add "&& n.Pinned" here
-    public static bool Shows(Note n) => !n.Deleted && !string.IsNullOrWhiteSpace(n.Title + n.Content);
+    /// <summary>The one place that decides whether a memo is on the panel: pinned (here or on the phone), with something to read.</summary>
+    public static bool Shows(Note n) => n.Pinned && !n.Deleted && !string.IsNullOrWhiteSpace(n.Title + n.Content);
 
     /// <summary>
     /// The panel's rectangle: left of the board, as tall as the board, on the monitor the board's left edge is on. Narrower (down to

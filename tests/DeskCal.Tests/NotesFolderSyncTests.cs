@@ -84,6 +84,76 @@ public sealed class NotesFolderSyncTests : IDisposable
     }
 
     [Fact]
+    public async Task Folder_and_pin_of_a_note_travel_through_the_notes_folder_only()
+    {
+        CalendarSnapshotTests.Seed(_pc);
+        await Sync(_pc, Memo);
+        await Sync(_phone, Memo);
+        var calendarBefore = new Dictionary<string, string>(Folder(Calendar).Files);
+        string id = _pc.Notes.List().Single().Id, file = $"notes/{id}.json";
+
+        _phone.Clock.Advance(60_000);
+        _phone.Notes.SetFolder(id, "업무"); _phone.Notes.SetPinned(id, true);
+        Assert.Equal(1, (await Sync(_phone, Memo)).Sent);
+        Assert.Contains("\"folder\": \"업무\",\n  \"pinned\": true", Folder(Memo).Files[file]);
+        Assert.Equal(1, (await Sync(_pc, Memo)).Received);
+        var here = _pc.Notes.Get(id)!;
+        Assert.Equal(("업무", true), (here.Folder, here.Pinned));
+        Assert.True(NotePanel.Shows(here));                                        // pinned on the phone: on the panel here
+
+        _pc.Clock.Advance(120_000);
+        _pc.Notes.SetPinned(id, false);
+        await Sync(_pc, Memo); await Sync(_phone, Memo);
+        Assert.Equal(("업무", false), (_phone.Notes.Get(id)!.Folder, _phone.Notes.Get(id)!.Pinned));
+        Assert.DoesNotContain("pinned", Folder(Memo).Files[file]);
+
+        Assert.Equal(calendarBefore, Folder(Calendar).Files);
+        Assert.Equal("바뀐 것이 없습니다.", (await Sync(_pc, Memo)).Summary());
+    }
+
+    /// <summary>
+    /// A v12 device that kept folder and pin as unknown fields is upgraded and gets a notes folder before its first sync: empty, or
+    /// already filled by a newer phone.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Upgrading_from_v12_and_giving_notes_a_folder_at_once_loses_nothing(bool phoneWasThereFirst)
+    {
+        var ids = AddNotes(_phone, 12);
+        _phone.Notes.SetFolder(ids[0], "업무"); _phone.Notes.SetPinned(ids[0], true); _phone.Notes.SetPinned(ids[1], true);
+        await Sync(_phone);
+        var file = $"notes/{ids[0]}.json";
+        Folder(Calendar).Commit(f => f[file] = f[file].Replace("\"pinned\": true\n", "\"pinned\": true,\n  \"zoom\": 2\n"));
+        await Sync(_pc);
+        var expected = _pc.Notes.List().OrderBy(n => n.Id, StringComparer.Ordinal).ToList();
+        var before = new Dictionary<string, string>(Folder(Calendar).Files);
+        if (phoneWasThereFirst) { await Sync(_phone); await Sync(_phone, Memo); }
+
+        // back to what v12 had: no columns, the values among the unknown fields
+        using (var c = _pc.Db.Open())
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = $$"""
+                ALTER TABLE notes DROP COLUMN folder; ALTER TABLE notes DROP COLUMN pinned; PRAGMA user_version = 12;
+                INSERT OR REPLACE INTO settings(key, value) VALUES
+                    ('sync.extra.notes/{{ids[0]}}', '{"folder":"업무","pinned":true,"zoom":2}'), ('sync.extra.notes/{{ids[1]}}', '{"pinned":true}');
+                """;
+            cmd.ExecuteNonQuery();
+        }
+        _pc.Db.Migrate();
+
+        var report = await Sync(_pc, Memo);                                        // asks before risk: it must not even have to ask
+
+        Assert.Equal((phoneWasThereFirst ? 0 : 12, 0, 0, 0), (report.Sent, report.Received, report.RemovedHere, report.RemovedThere));
+        Assert.Equal(expected, _pc.Notes.List().OrderBy(n => n.Id, StringComparer.Ordinal));
+        Assert.Equal(("업무", true), (_pc.Notes.Get(ids[0])!.Folder, _pc.Notes.Get(ids[0])!.Pinned));
+        Assert.Equal(before, Folder(Calendar).Files);                              // the old copies stay as they were
+        foreach (var id in ids) Assert.Equal(before[$"notes/{id}.json"], Folder(Memo).Files[$"notes/{id}.json"]);
+        Assert.Equal("바뀐 것이 없습니다.", (await Sync(_pc, Memo)).Summary());
+    }
+
+    [Fact]
     public async Task Records_that_do_not_belong_in_a_folder_are_neither_read_nor_removed()
     {
         await Sync(_phone);
