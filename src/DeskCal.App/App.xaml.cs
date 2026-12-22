@@ -227,6 +227,7 @@ public partial class App : System.Windows.Application
             _board.SetCalendar(_days);
             _board.SetSettingsStore(settings);
             _board.SetTags(_tagRepo);
+            _board.SetNotes(_noteRepo);
             _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
             _board.CountdownsChanged += CountdownsChanged;
             _board.ApplySettings(_boardStore.Load());
