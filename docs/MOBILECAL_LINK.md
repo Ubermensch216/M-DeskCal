@@ -25,12 +25,12 @@
 
 | 단계 | 상태 | 모바일에 주는 것 |
 |---|---|---|
-| D0 동기화 분리 | ✅ 구현·테스트 통과 (1003개), **커밋 대기** | `CalendarFolderSync`, `ICalendarFolderRemote`, `FolderSyncOptions`, `MemoryFolderRemote`(테스트용 계약 기준) |
-| D1 동기화 형식 명세·계약 테스트 | ✅ 2026-12-02, **커밋 대기** | `docs/SYNC_FORMAT.md`, 정답 파일 `tests/DeskCal.Tests/fixtures/sync-format-v1/`, `SyncFormatContractTests` |
-| D2 수정 시각 보완 (스키마 v12) | ✅ 2026-12-02, **커밋 대기** | 디데이·반복 규칙·시간표의 `updatedAt` (0이면 생략) |
-| D3 GitHub API 전송 | ✅ 2026-12-02, **커밋 대기** | `GitHubApiFolder`, `GitHubFolderOptions`, `GitHubRepo`, `GitException.IsAuthError`; 실제 GitHub 수동 점검 `tools/SyncProbe` |
-| D4 패키지화 | ✅ 2026-12-02 | `D:\Dev\packages`의 `DeskCal.Core`·`Data`·`Sync`·`Ai` **0.1.0-beta.1** (`tools/pack-libs.ps1`) |
-| D5 데스크톱 빠른 동기화 | ✅ 2026-12-02, **커밋 대기** | PC 편집이 30~60초 뒤 저장소에 올라감. `ChangeWatch`·`QuickSyncGate`(DeskCal.Data)를 모바일도 쓸 수 있음 |
+| D0 동기화 분리 | ✅ 구현·테스트 통과 (1003개) | `CalendarFolderSync`, `ICalendarFolderRemote`, `FolderSyncOptions`, `MemoryFolderRemote`(테스트용 계약 기준) |
+| D1 동기화 형식 명세·계약 테스트 | ✅ 2026-12-02 | `docs/SYNC_FORMAT.md`, 정답 파일 `tests/DeskCal.Tests/fixtures/sync-format-v1/`, `SyncFormatContractTests` |
+| D2 수정 시각 보완 (스키마 v12) | ✅ 2026-12-02 | 디데이·반복 규칙·시간표의 `updatedAt` (0이면 생략) |
+| D3 GitHub API 전송 | ✅ 2026-12-02 | `GitHubApiFolder`, `GitHubFolderOptions`, `GitHubRepo`, `GitException.IsAuthError`; 실제 GitHub 수동 점검 `tools/SyncProbe` |
+| D4 패키지화 | ✅ 2026-12-02 | `D:\Dev\packages`의 `DeskCal.Core`·`Data`·`Sync`·`Ai` **0.1.0-beta.1** (`tools/pack-libs.ps1`). 현재 패키지는 0.1.0-beta.3(5장) |
+| D5 데스크톱 빠른 동기화 | ✅ 2026-12-02 | PC 편집이 30~60초 뒤 저장소에 올라감. `ChangeWatch`·`QuickSyncGate`(DeskCal.Data)를 모바일도 쓸 수 있음 |
 
 ## 4. 요청 (M-MobileCal → M-DeskCal)
 
@@ -68,3 +68,4 @@
 | 2026-12-22 | `NoteText`(`DeskCal.Core`) 추가: M-MobileMemo `MemoText`의 읽기 부분(`Parse`·`DisplayTitle`)과 같은 규칙. `NotePanel`(`DeskCal.Core`)은 데스크톱 메모 패널의 메모 선택·배치 계산. 동기화 형식·DB 스키마·기존 API 변화 없음. **패키지는 다시 만들지 않음** (`Version` 그대로) | 기존 코드에 영향 없음(추가 전용, 이름도 `MemoText`와 겹치지 않음). **서식 표기를 바꾸거나 더하면** M-MobileMemo `MemoText`와 `NoteText`를 함께 고쳐야 함 |
 | 2026-12-22 | `BoardSettings.NoteOpacity`(기본 0.85) 추가, `BoardSettingsStore` 키 `board.note_opacity`. `DeskCal.Core`에 `Rgb`, `NotePanel.Paper`·`Ink`·`TitleSize`·`TitleLine`·`NoteHeight` 추가(데스크톱 메모 패널의 종이 색·글자색·높이 계산). 메모에 저장된 색 값, 동기화 형식, DB 스키마 변화 없음. **패키지는 다시 만들지 않음** (`Version` 그대로) | 영향 없음(데스크톱 전용 설정, 추가 전용). 데스크톱 패널의 종이 색은 이제 M-MobileMemo 카드보다 어둡고 차분함(표시만 다름) |
 | 2026-12-22 | **패키지 0.1.0-beta.3 생성** (`D:\Dev\packages`, `tools/pack-libs.ps1`). 위 2026-12-22 변경(`Version` 그대로라고 적힌 것 포함)이 모두 들어감 | 패키지 참조 빌드는 0.1.0-beta.3으로 올리면 반영. DB가 v13이 되므로 이전 패키지로는 열 수 없음 |
+| 2026-12-22 | **상태 확인 (두 모바일 저장소를 읽어서 대조).** M-MobileMemo 0.1.1: 메모만 동기화(`NotesOnly`, 동기화 기준 파일 `notes-base.json`), 핀·폴더를 데스크톱과 공유하고 휴대폰의 옛 값을 새 열로 옮김. 서명 APK를 만들었고 DeskCal 0.1.0-beta.3을 기준으로 함. 휴대폰 설치 여부는 확인하지 않음 | M-MobileCal 0.1.6은 패키지 버전이 0.1.0-beta.2이고 `NotesOnly`·`WithoutNotes`를 쓰지 않음. **M-MobileCal이 메모를 어떻게 다룰지는 사용자가 아직 정하지 않음** |

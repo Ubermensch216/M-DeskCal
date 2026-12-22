@@ -48,7 +48,6 @@ COPY = {
     "quick-input.png": "doc-quick-input.png",
     "calendar-chat.png": "doc-calendar-chat.png",
     "briefing.png": "doc-briefing.png",
-    "review-plan.png": "doc-review-plan.png",
     "rollover.png": "doc-rollover.png",
 }
 for dst, name in COPY.items():
@@ -58,7 +57,7 @@ for dst, name in COPY.items():
         continue
     shutil.copyfile(f, out / dst)
 
-SETTINGS = ["calendar", "cell", "font", "advanced", "addons", "ai", "sync", "about"]
+SETTINGS = ["calendar", "cell", "tags", "font", "advanced", "addons", "ai", "sync", "about"]
 BG = (0xEE, 0xF1, 0xF6)
 for i, key in enumerate(SETTINGS):
     f = src / f"doc-settings-{i}.png"
