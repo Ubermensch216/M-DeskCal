@@ -289,6 +289,11 @@ internal static class DevHarness
         NotesWindow.Snapshot(notes, history, Path.Combine(dir, "m9-notes.png"));
         Check("notes written and rendered", File.Exists(Path.Combine(dir, "m9-notes.png")) && notes.List().Count == 2 && history.List(EntityNames.Note, n1.Id).Count == 1);
 
+        string editDb = Path.Combine(dir, $"m9-notes-edit-{Guid.NewGuid():N}.db");      // its own notes, away from the counts above
+        var scratch = new DeskCalDb(editDb); scratch.Migrate();
+        foreach (var (name, ok, detail) in NotesWindow.EditCheck(new NoteRepository(scratch, new SystemClock()), new HistoryRepository(scratch, new SystemClock())))
+            Check("notes: " + name, ok, detail);
+
         // --- timetable: a week, widget + editor
         timetable.SetCell(DayOfWeek.Monday, 1, "수학", "301호", "#74C0FC");
         timetable.SetCell(DayOfWeek.Monday, 2, "영어", "", "#FFE066");
