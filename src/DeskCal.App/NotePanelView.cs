@@ -14,14 +14,16 @@ using FontFamily = System.Windows.Media.FontFamily;
 namespace DeskCal.App;
 
 /// <summary>
-/// The memo panel beside the calendar: small sticky notes showing the titles, the text in a tooltip, and the whole memo unfolded on a click.
-/// Read only. It is a window of its own, so the calendar's window (and its saved rectangle) stays exactly as it was; <see cref="MainWindow"/>
-/// places it and keeps it at the same level as the calendar. The space between the notes is transparent: clicks there reach the desktop.
+/// The memo panel: one more column of the calendar, on the calendar's own background, with small sticky notes showing the titles, the text in
+/// a tooltip, and the whole memo unfolded on a click. Read only. <see cref="MainWindow"/> decides the side and the width.
 /// </summary>
-internal sealed class NotePanelWindow : Window
+internal sealed class NotePanelView : Border
 {
     /// <summary>Width in device-independent pixels, and the narrowest it may get when there is little room beside the calendar.</summary>
-    public const double PanelWidth = 120, MinPanelWidth = 72;
+    public const double FullWidth = 120, NarrowestWidth = 88;
+
+    /// <summary>Shared with the calendar's weekday row, so the notes start level with the first week.</summary>
+    public const string WeekdayRow = "Weekdays";
 
     // M-MobileMemo's light colours (its Ui.cs), so a memo looks the same on both
     private static readonly SolidColorBrush Ink = Hex("#1C1E1C"), Muted = Hex("#5E635C"), Mark = Hex("#FFE680"), Accent = Hex("#1F7A45"), Line = Hex("#DADDD6");
@@ -31,25 +33,37 @@ internal sealed class NotePanelWindow : Window
     private IReadOnlyList<Note> _notes = [];
     private BoardSettings _settings = new();
 
-    public NotePanelWindow()
+    private readonly TextBlock _header = new() { Text = "메모", Opacity = 0.72, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
+    private readonly Border _rule = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
+
+    public NotePanelView()
     {
-        Title = "M-DeskCal 메모 패널";
-        WindowStyle = WindowStyle.None; AllowsTransparency = true; Background = Brushes.Transparent;
-        ShowInTaskbar = false; ShowActivated = false; ResizeMode = ResizeMode.NoResize; UseLayoutRounding = true;
-        Left = Top = -32000;     // off the screen until MainWindow has placed it
-        AllowDrop = true;        // MainWindow lets drags through to the desktop, as it does for the calendar
-        Frame = new ScrollViewer
-        {
-            VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Focusable = false, Content = _stack,
-        };
-        Content = Frame;
-        Deactivated += (_, _) => CloseNote();      // a click anywhere else: the calendar, the desktop, another program
-        PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape && _popup.IsOpen) { e.Handled = true; CloseNote(); } };
+        Background = Brushes.Transparent;                    // the gaps take the wheel too
+        MouseWheel += (_, e) => e.Handled = true;            // over the notes the wheel never turns the month
+        Scroller.Content = _stack;
+        var grid = new Grid();
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = "Title" });
+        grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto, SharedSizeGroup = WeekdayRow });
+        grid.RowDefinitions.Add(new RowDefinition());
+        foreach (var (e, row) in new (UIElement, int)[] { (_header, 1), (_rule, 1), (Scroller, 2) }) { Grid.SetRow(e, row); grid.Children.Add(e); }
+        Child = grid;
     }
 
-    /// <summary>What is drawn; the desktop-icon holes are cut out of it.</summary>
-    internal ScrollViewer Frame { get; }
+    internal ScrollViewer Scroller { get; } = new()
+    {
+        VerticalScrollBarVisibility = ScrollBarVisibility.Hidden, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Focusable = false,
+    };
+
+    /// <summary>Take this much width on the left or right of the calendar (0 and 0: disappear). The calendar's own padding is the gap between them.</summary>
+    internal void PlaceAt(double left, double right)
+    {
+        double width = left + right;
+        if (width == 0) CloseNote();
+        Visibility = width > 0 ? Visibility.Visible : Visibility.Collapsed;
+        Width = width;
+        Grid.SetColumn(this, right > 0 ? 2 : 0);
+        Padding = right > 0 ? new Thickness(0, 10, 12, 12) : new Thickness(12, 10, 0, 12);      // the calendar's, without its side
+    }
 
     internal bool HasNotes => _notes.Count > 0;
 
@@ -63,7 +77,15 @@ internal sealed class NotePanelWindow : Window
         (_notes, _settings) = (notes, settings);
         _stack.Children.Clear();
         foreach (var n in notes) _stack.Children.Add(MakeNote(n));
-        Frame.Margin = new Thickness(0, settings.Shadow ? 12 : 0, 0, settings.Shadow ? 12 : 0);    // level with the calendar's frame
+        // the calendar's own weekday header and hairline, for a column of memos
+        var text = UiColors.Parse(settings.TextColor, Colors.White);
+        _header.Foreground = UiColors.Frozen(text);
+        _header.FontFamily = new FontFamily(settings.FontFamily);
+        _header.FontSize = Math.Max(9, settings.FontSize - 2);
+        text.A = 0x22;
+        _rule.Background = UiColors.Frozen(text);
+        _rule.Margin = new Thickness(settings.CellGap / 2.0, 0, settings.CellGap / 2.0, 0);
+        _stack.Margin = new Thickness(settings.CellGap / 2.0 + 1, settings.CellGap / 2.0 + 2, settings.CellGap / 2.0 + 3, 0);    // room for the notes' shadows
         if (OpenNoteId is not { } id) return;
         if (_stack.Children.OfType<Border>().FirstOrDefault(b => ((Note)b.Tag).Id == id) is { } still) OpenNote(still);
         else CloseNote();
@@ -74,18 +96,19 @@ internal sealed class NotePanelWindow : Window
         string title = NoteText.DisplayTitle(n.Title, n.Content);
         double size = Math.Max(9, _settings.FontSize - 2);
         var paper = Paper(n.Color);
-        paper.A = (byte)Math.Round(Math.Max(0.92, _settings.BackgroundOpacity) * 255);    // barely see-through: the colour has to match the phone and the ink stay readable
+        paper.A = (byte)Math.Round(0.84 * 255);    // the calendar shows through a little, so the notes do not outshine it; still the phone's hues, and readable
         var tip = new ToolTip { Background = UiColors.Frozen(Paper(n.Color)), BorderBrush = Line, Padding = new Thickness(12, 9, 12, 10) };
         var note = new Border
         {
-            Tag = n, Cursor = Cursors.Hand, Margin = new Thickness(6, 0, 6, 8), Padding = new Thickness(8, 7, 8, 8), MinHeight = 44,
+            Tag = n, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), Padding = new Thickness(8, 6, 7, 7), MinHeight = 40,
             Background = UiColors.Frozen(paper), BorderBrush = Line, BorderThickness = new Thickness(n.Color is null ? 1 : 0),
-            CornerRadius = new CornerRadius(2, 2, 10, 2), ToolTip = tip,
-            Effect = _settings.Shadow ? new DropShadowEffect { BlurRadius = 6, ShadowDepth = 2, Opacity = 0.4 } : null,
+            CornerRadius = new CornerRadius(2, 2, 8, 2), ToolTip = tip,
+            Effect = new DropShadowEffect { BlurRadius = 5, ShadowDepth = 1.5, Opacity = 0.35 },      // stuck on the calendar, just lifted at the edge
             Child = new TextBlock
             {
                 Text = title, Foreground = Ink, FontFamily = new FontFamily(_settings.FontFamily), FontSize = size, FontWeight = FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = size * 2.9,      // two lines
+                TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
+                MaxHeight = size * 2.9,      // two lines
             },
         };
         AutomationProperties.SetName(note, title);
@@ -109,10 +132,18 @@ internal sealed class NotePanelWindow : Window
         _popup.Child = Unfolded(n);
         _popup.PlacementTarget = note;
         _popup.IsOpen = true;
-        if (IsVisible) Activate();     // losing the activation is what closes it
     }
 
     internal void CloseNote() { OpenNoteId = null; _popup.IsOpen = false; _popup.Child = null; }
+
+    /// <summary>A click in the window: folds the memo unless it was on the unfolded memo itself or on a note (which folds or replaces it).</summary>
+    internal void CloseIfOutside(DependencyObject? clicked)
+    {
+        if (OpenNoteId is null || _popup.Child is { IsMouseOver: true }) return;
+        for (var d = clicked; d is not null; d = d is Visual ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
+            if (d is Border { Tag: Note }) return;
+        CloseNote();
+    }
 
     /// <summary>The tooltip: the title and the first lines.</summary>
     internal FrameworkElement TipContent(Note n)

@@ -289,7 +289,7 @@ internal static class DevHarness
         NotesWindow.Snapshot(notes, history, Path.Combine(dir, "m9-notes.png"));
         Check("notes written and rendered", File.Exists(Path.Combine(dir, "m9-notes.png")) && notes.List().Count == 2 && history.List(EntityNames.Note, n1.Id).Count == 1);
 
-        NotePanelChecks(notes, dir, Check);
+        NotePanelChecks(board, notes, dir, Check);
 
         // --- timetable: a week, widget + editor
         timetable.SetCell(DayOfWeek.Monday, 1, "수학", "301호", "#74C0FC");
@@ -336,7 +336,7 @@ internal static class DevHarness
     }
 
     /// <summary>The memo panel: the notes, the tooltip and an unfolded memo as PNGs, and unfolding / folding through the real click handler.</summary>
-    private static void NotePanelChecks(NoteRepository notes, string dir, Action<string, bool, string> check)
+    private static void NotePanelChecks(MainWindow board, NoteRepository notes, string dir, Action<string, bool, string> check)
     {
         List<Note> samples =
         [
@@ -347,18 +347,42 @@ internal static class DevHarness
             new("long", "긴 메모", string.Join('\n', Enumerable.Range(1, 60).Select(i => $"{i}번째 줄")), "#B197FC", 0, 1, 1),
         ];
         var wall = System.Windows.Media.Color.FromRgb(0x3A, 0x5F, 0x7A);
-        var panel = new NotePanelWindow();
+        var panel = new NotePanelView();
         panel.SetNotes(samples, new BoardSettings());
-        RenderToPng(panel.Frame, Path.Combine(dir, "notes-panel.png"), NotePanelWindow.PanelWidth, 480, wall);
-        bool scrolls = panel.Frame.ScrollableHeight > 0;
-        var narrow = new NotePanelWindow();      // a window that was never shown lays its content out only once
-        narrow.SetNotes(samples, new BoardSettings());
-        RenderToPng(narrow.Frame, Path.Combine(dir, "notes-panel-narrow.png"), NotePanelWindow.MinPanelWidth, 480, wall);
-        narrow.Close();
         RenderToPng(panel.TipContent(samples[0]), Path.Combine(dir, "notes-panel-tip.png"), 0, 0, Colors.White);
         RenderToPng(panel.Unfolded(samples[0]), Path.Combine(dir, "notes-panel-open.png"), 0, 0, wall);
         RenderToPng(panel.Unfolded(samples[^1]), Path.Combine(dir, "notes-panel-open-long.png"), 0, 0, wall);
-        check("memo panel scrolls when the memos do not fit", scrolls, "");
+
+        // the calendar window with the panel's column in it, over a bright-to-dark wallpaper
+        var paper = new LinearGradientBrush(System.Windows.Media.Color.FromRgb(0xF2, 0xE6, 0xD0), System.Windows.Media.Color.FromRgb(0x1E, 0x4E, 0x6E), 25);
+        var plain = new BoardSettings { ShowLunar = false };
+        (double w0, double h0) = (board.Width, board.Height);
+        (board.Width, board.Height) = (1120, 700);        // the window's real size: it lays its content out itself
+        void Shot(string name, BoardSettings s, int count = 10, bool right = false, double scale = 1)
+        {
+            board.ApplySettings(s);
+            board.DevNotes(samples.Concat(samples).Take(count).ToList(), right);
+            board.SaveSnapshot(Path.Combine(dir, $"panel-{name}.png"), 1120, 700, scale, paper);
+        }
+        Shot("dark", plain);
+        Shot("many", plain, count: 20);
+        check("memo panel scrolls when the memos do not fit", board.Notes.Scroller.ScrollableHeight > 0, "");
+        Shot("dark-125", plain, scale: 1.25);
+        Shot("dark-150", plain, scale: 1.5);
+        Shot("few", plain, count: 2);
+        Shot("right", plain, right: true);
+        Shot("light", plain with { BackgroundColor = "#F7F7F5", TextColor = "#22262B", OffDayColor = "#C62828" });
+        Shot("clear", plain with { BackgroundOpacity = 0.2 });
+        Shot("no-shadow", plain with { Shadow = false, BackgroundOpacity = 1 });
+        string photos = Path.Combine(dir, "panel-photo");
+        Directory.CreateDirectory(photos);
+        MakePicture(Path.Combine(photos, "photo.png"), 900, 600, 0);
+        Shot("photo", plain with { SkinFolder = photos, BackgroundOpacity = 0.8 });
+        Shot("photo-150", plain with { SkinFolder = photos, BackgroundOpacity = 0.8 }, scale: 1.5);
+        board.DevNotes([]);
+        Shot("none", plain, count: 0);
+        (board.Width, board.Height) = (w0, h0);
+        board.ApplySettings(new BoardSettings { Mode = DisplayMode.FixedMonth });
 
         var seen = new List<string?>();
         void Step(Action act) { act(); seen.Add(panel.OpenNoteId); }
@@ -371,7 +395,6 @@ internal static class DevHarness
         check("memo panel unfolds and folds", seen.SequenceEqual(["p1", "p2", "p2", null, "p1", null]), string.Join(",", seen.Select(s => s ?? "-")));
         panel.SetNotes([], new BoardSettings());
         check("memo panel is empty without memos (hidden, also while locked)", !panel.HasNotes && notes.List().All(NotePanel.Shows), "");
-        panel.Close();
     }
 
     private static void MakePicture(string path, int w, int h, int variant)
