@@ -212,7 +212,7 @@ Windows 10 (버전 1903 이상) 또는 Windows 11 (64비트)에서 **.NET 등 �
 
 ### 4.8 메모와 메모 패널
 
-**⚙ → `메모`** 에서 날짜와 상관없는 메모를 씁니다. **핀**을 꽂은 메모는 달력 왼쪽에 포스트잇으로 붙습니다.
+**⚙ → `메모`** 에서 날짜와 상관없는 메모를 씁니다. **핀**을 꽂은 메모는 달력 왼쪽에 포스트잇으로 붙습니다. 메모는 **폴더**로 나눠 담고, 골라서 **선택 삭제**하거나 지금 목록에 보이는 것만 **전체 삭제**할 수 있습니다(앱을 끄기 전까지 되살리기 가능).
 
 <p align="center">
   <img src="docs/images/memo-panel.png" alt="달력 왼쪽 메모 패널" width="680">
@@ -481,7 +481,7 @@ Windows 10 (버전 1903 이상) 또는 Windows 11 (64비트)에서 **.NET 등 �
   # 개발 실행
   dotnet run --project src/DeskCal.App
 
-  # 단위 테스트 실행 (1203개)
+  # 단위 테스트 실행 (1211개)
   dotnet test
 
   # 오프스크린 UI 자체 점검 및 문서용 스크린샷 생성
@@ -491,4 +491,4 @@ Windows 10 (버전 1903 이상) 또는 Windows 11 (64비트)에서 **.NET 등 �
   # 배포용 경량 단일 패키지 생성 (release\M-DeskCal-<버전>-win-x64.zip)
   powershell -ExecutionPolicy Bypass -File tools\package.ps1
   ```
-- **프로젝트 구조**: `src/DeskCal.Core`(도메인·반복 규칙·한국 음력/절기/공휴일·검색·가져오기/내보내기) · `src/DeskCal.Data`(SQLite WAL 저장소·스키마 마이그레이션 v1~v13) · `src/DeskCal.Sync`(Git 저장소 동기화 병합 라운드·CalDAV) · `src/DeskCal.Sync.Git`(git 프로그램을 쓰는 데스크톱 전송) · `src/DeskCal.Ai`(한국어 규칙 해석·OCR·브리핑·기간 리포트·의미 검색·Ollama/OpenAI 호환 클라이언트) · `src/DeskCal.App`(WPF 데스크톱 앱) · `src/DeskCal.Mcp`(`deskcal-mcp.exe` 표준 입출력 MCP 서버) · `tests/DeskCal.Tests`(xUnit 테스트 1203개).
+- **프로젝트 구조**: `src/DeskCal.Core`(도메인·반복 규칙·한국 음력/절기/공휴일·검색·가져오기/내보내기) · `src/DeskCal.Data`(SQLite WAL 저장소·스키마 마이그레이션 v1~v13) · `src/DeskCal.Sync`(Git 저장소 동기화 병합 라운드·CalDAV) · `src/DeskCal.Sync.Git`(git 프로그램을 쓰는 데스크톱 전송) · `src/DeskCal.Ai`(한국어 규칙 해석·OCR·브리핑·기간 리포트·의미 검색·Ollama/OpenAI 호환 클라이언트) · `src/DeskCal.App`(WPF 데스크톱 앱) · `src/DeskCal.Mcp`(`deskcal-mcp.exe` 표준 입출력 MCP 서버) · `tests/DeskCal.Tests`(xUnit 테스트 1211개).

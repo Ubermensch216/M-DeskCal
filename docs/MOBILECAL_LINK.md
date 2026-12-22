@@ -29,7 +29,7 @@
 | D1 동기화 형식 명세·계약 테스트 | ✅ 2026-12-02 | `docs/SYNC_FORMAT.md`, 정답 파일 `tests/DeskCal.Tests/fixtures/sync-format-v1/`, `SyncFormatContractTests` |
 | D2 수정 시각 보완 (스키마 v12) | ✅ 2026-12-02 | 디데이·반복 규칙·시간표의 `updatedAt` (0이면 생략) |
 | D3 GitHub API 전송 | ✅ 2026-12-02 | `GitHubApiFolder`, `GitHubFolderOptions`, `GitHubRepo`, `GitException.IsAuthError`; 실제 GitHub 수동 점검 `tools/SyncProbe` |
-| D4 패키지화 | ✅ 2026-12-02 | `D:\Dev\packages`의 `DeskCal.Core`·`Data`·`Sync`·`Ai` **0.1.0-beta.1** (`tools/pack-libs.ps1`). 현재 패키지는 0.1.0-beta.3(5장) |
+| D4 패키지화 | ✅ 2026-12-02 | `D:\Dev\packages`의 `DeskCal.Core`·`Data`·`Sync`·`Ai` **0.1.0-beta.1** (`tools/pack-libs.ps1`). 현재 패키지는 0.1.0-beta.4(5장) |
 | D5 데스크톱 빠른 동기화 | ✅ 2026-12-02 | PC 편집이 30~60초 뒤 저장소에 올라감. `ChangeWatch`·`QuickSyncGate`(DeskCal.Data)를 모바일도 쓸 수 있음 |
 
 ## 4. 요청 (M-MobileCal → M-DeskCal)
@@ -70,3 +70,4 @@
 | 2026-12-22 | 메모 창의 폴더·여러 개 삭제용으로 `NoteFolders`(`DeskCal.Data`)와 `NoteRepository`의 여러 건 메서드 `SoftDelete(ids)`·`Undelete(ids)`·`SetFolder(ids, folder)`(한 트랜잭션, 실제로 바뀐 id를 돌려줌) 추가. `NoteFolders`는 M-MobileMemo `MemoServices.Folders`·`AddFolder`·`ChangeFolder`와 같은 이름 규칙이고 설정 키도 같은 `memo.folders`(기기별, 동기화 안 함). 동기화 형식·DB 스키마·기존 API 변화 없음. **패키지는 다시 만들지 않음** (`Version` 그대로) | 기존 코드에 영향 없음(추가 전용). **폴더 이름 규칙을 바꾸면** M-MobileMemo `MemoServices`와 `NoteFolders`를 함께 고쳐야 함 |
 | 2026-12-22 | **패키지 0.1.0-beta.3 생성** (`D:\Dev\packages`, `tools/pack-libs.ps1`). 위 2026-12-22 변경(`Version` 그대로라고 적힌 것 포함)이 모두 들어감 | 패키지 참조 빌드는 0.1.0-beta.3으로 올리면 반영. DB가 v13이 되므로 이전 패키지로는 열 수 없음 |
 | 2026-12-22 | **상태 확인 (두 모바일 저장소를 읽어서 대조).** M-MobileMemo 0.1.1: 메모만 동기화(`NotesOnly`, 동기화 기준 파일 `notes-base.json`), 핀·폴더를 데스크톱과 공유하고 휴대폰의 옛 값을 새 열로 옮김. 서명 APK를 만들었고 DeskCal 0.1.0-beta.3을 기준으로 함. 휴대폰 설치 여부는 확인하지 않음 | M-MobileCal 0.1.6은 패키지 버전이 0.1.0-beta.2이고 `NotesOnly`·`WithoutNotes`를 쓰지 않음. **M-MobileCal이 메모를 어떻게 다룰지는 사용자가 아직 정하지 않음** |
+| 2026-12-22 | **패키지 0.1.0-beta.4 생성** (`D:\Dev\packages`, `tools/pack-libs.ps1`). `DeskCal.Data`에 `NoteFolders`와 메모 일괄 이동·삭제·되살리기 추가. DB 스키마(v13)·동기화 형식은 beta.3과 같음 | 기존 API 사용에는 영향 없음(추가 전용) |
