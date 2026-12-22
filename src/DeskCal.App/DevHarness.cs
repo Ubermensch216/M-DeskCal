@@ -289,6 +289,8 @@ internal static class DevHarness
         NotesWindow.Snapshot(notes, history, Path.Combine(dir, "m9-notes.png"));
         Check("notes written and rendered", File.Exists(Path.Combine(dir, "m9-notes.png")) && notes.List().Count == 2 && history.List(EntityNames.Note, n1.Id).Count == 1);
 
+        NotePanelChecks(notes, dir, Check);
+
         // --- timetable: a week, widget + editor
         timetable.SetCell(DayOfWeek.Monday, 1, "수학", "301호", "#74C0FC");
         timetable.SetCell(DayOfWeek.Monday, 2, "영어", "", "#FFE066");
@@ -331,6 +333,45 @@ internal static class DevHarness
         ExchangeFiles.WriteFile(xlsx, ExchangeFormat.Xlsx, exchange.Collect(), DateTimeOffset.Now, d => days.Holidays.IsDayOff(d),
             new XlsxOptions(null, null, DayOfWeek.Sunday, d => days.Get(d).HolidayName));
         Check("xlsx written", new FileInfo(xlsx).Length > 2000, new FileInfo(xlsx).Length + " bytes");
+    }
+
+    /// <summary>The memo panel: the notes, the tooltip and an unfolded memo as PNGs, and unfolding / folding through the real click handler.</summary>
+    private static void NotePanelChecks(NoteRepository notes, string dir, Action<string, bool, string> check)
+    {
+        List<Note> samples =
+        [
+            new("p1", "여행 준비", "제주 ==항공권==은 **금요일**까지 예매\n- [ ] 숙소 예약\n- [x] 렌터카 예약\n- [ ] **비상약**과 ==충전기== 챙기기\n\n공항에는 두 시간 전에 도착", "#74C0FC", 0, 1, 1),
+            new("p2", "", "- [ ] ==우유== 2개\n- [x] 달걀", "#FFE066", 0, 1, 1),
+            new("p3", "제목이 길어서 두 줄을 넘어가는 메모는 줄임표로 보인다", "내용", null, 0, 1, 1),
+            .. MainWindow.Palette.Where(c => c.Hex is not null).Select((c, i) => new Note($"c{i}", c.Name + " 메모", c.Name, c.Hex, 0, 1, 1)),
+            new("long", "긴 메모", string.Join('\n', Enumerable.Range(1, 60).Select(i => $"{i}번째 줄")), "#B197FC", 0, 1, 1),
+        ];
+        var wall = System.Windows.Media.Color.FromRgb(0x3A, 0x5F, 0x7A);
+        var panel = new NotePanelWindow();
+        panel.SetNotes(samples, new BoardSettings());
+        RenderToPng(panel.Frame, Path.Combine(dir, "notes-panel.png"), NotePanelWindow.PanelWidth, 480, wall);
+        bool scrolls = panel.Frame.ScrollableHeight > 0;
+        var narrow = new NotePanelWindow();      // a window that was never shown lays its content out only once
+        narrow.SetNotes(samples, new BoardSettings());
+        RenderToPng(narrow.Frame, Path.Combine(dir, "notes-panel-narrow.png"), NotePanelWindow.MinPanelWidth, 480, wall);
+        narrow.Close();
+        RenderToPng(panel.TipContent(samples[0]), Path.Combine(dir, "notes-panel-tip.png"), 0, 0, Colors.White);
+        RenderToPng(panel.Unfolded(samples[0]), Path.Combine(dir, "notes-panel-open.png"), 0, 0, wall);
+        RenderToPng(panel.Unfolded(samples[^1]), Path.Combine(dir, "notes-panel-open-long.png"), 0, 0, wall);
+        check("memo panel scrolls when the memos do not fit", scrolls, "");
+
+        var seen = new List<string?>();
+        void Step(Action act) { act(); seen.Add(panel.OpenNoteId); }
+        Step(() => panel.DevClick(0));                                                                  // unfold
+        Step(() => panel.DevClick(1));                                                                  // another one replaces it
+        Step(() => panel.SetNotes([samples[1] with { Content = "바뀜" }, samples[0]], new BoardSettings()));   // changed while unfolded: stays
+        Step(() => panel.DevClick(0));                                                                  // same one again: fold
+        Step(() => panel.DevClick(1));
+        Step(() => panel.SetNotes([samples[1]], new BoardSettings()));                                  // deleted while unfolded: folds
+        check("memo panel unfolds and folds", seen.SequenceEqual(["p1", "p2", "p2", null, "p1", null]), string.Join(",", seen.Select(s => s ?? "-")));
+        panel.SetNotes([], new BoardSettings());
+        check("memo panel is empty without memos (hidden, also while locked)", !panel.HasNotes && notes.List().All(NotePanel.Shows), "");
+        panel.Close();
     }
 
     private static void MakePicture(string path, int w, int h, int variant)

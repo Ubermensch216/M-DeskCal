@@ -39,6 +39,9 @@ internal static class DesktopHost
         return moved;   // the 1 s timer re-asserts the Z-order (Repin) if it was refused here
     }
 
+    /// <summary>Move and size a window that is already shown, leaving its Z-order alone. Rect is in physical screen pixels.</summary>
+    public static void Move(Window window, RectInt screenRect) => MoveTo(new WindowInteropHelper(window).EnsureHandle(), screenRect);
+
     /// <summary>Move and size without touching the Z-order. Moving onto a monitor with another DPI makes WPF resize the window
     /// to keep its scale (WM_DPICHANGED); the saved rect is in physical pixels, so it is applied once more in that case.</summary>
     private static bool MoveTo(nint hwnd, RectInt r)

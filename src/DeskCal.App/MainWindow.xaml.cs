@@ -76,6 +76,8 @@ public partial class MainWindow : Window
             _taskbarCreated = RegisterWindowMessage("TaskbarCreated");
             ((HwndSource)PresentationSource.FromVisual(this)!).AddHook(WndProc);
         };
+        LocationChanged += (_, _) => PlaceNotePanel();      // edit mode: the memo panel follows
+        SizeChanged += (_, _) => PlaceNotePanel();
         if (!deferInitialRender) Render();
     }
 
@@ -123,6 +125,70 @@ public partial class MainWindow : Window
 
     /// <summary>Redraw after items were restored/undeleted or countdowns changed elsewhere (search window, countdown manager).</summary>
     internal void Refresh() => Render();
+
+    // ---- memo panel -------------------------------------------------------------------
+
+    private NoteRepository? _notes;
+    private NotePanelWindow? _notePanel;
+    private bool _notesWindowSeen;
+
+    internal void SetNotes(NoteRepository notes) { _notes = notes; UpdateNotePanel(); }
+
+    /// <summary>Re-read the memos for the panel beside the board. Like everything the user wrote, they are not shown while the content is locked.</summary>
+    private void UpdateNotePanel()
+    {
+        if (_notes is null) return;
+        if (_notePanel is null)
+        {
+            _notePanel = new NotePanelWindow();
+            _notePanel.PreviewDragEnter += (_, e) => LetDragThrough(e);
+            _notePanel.PreviewDragOver += (_, e) => { e.Effects = DragDropEffects.None; e.Handled = true; };
+        }
+        _notePanel.SetNotes(_contentHidden ? [] : _notes.List().Where(NotePanel.Shows).ToList(), _settings);
+        PlaceNotePanel();
+    }
+
+    /// <summary>Put the memo panel beside the board and at the board's level, or hide it when it has nothing to show or no room.</summary>
+    private void PlaceNotePanel()
+    {
+        if (_notePanel is not { } panel) return;
+        PixelRect? place = null;
+        if (IsVisible && _attached && panel.HasNotes)
+        {
+            var b = DesktopHost.GetScreenRect(this);
+            double scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var screens = System.Windows.Forms.Screen.AllScreens
+                .Select(s => new PixelRect(s.WorkingArea.X, s.WorkingArea.Y, s.WorkingArea.Width, s.WorkingArea.Height)).ToList();
+            place = NotePanel.Place(new(b.X, b.Y, b.Width, b.Height), (int)(NotePanelWindow.PanelWidth * scale), (int)(NotePanelWindow.MinPanelWidth * scale), screens);
+        }
+        if (place is not { } p) { panel.CloseNote(); panel.Hide(); return; }
+
+        var rect = new DesktopHost.RectInt(p.X, p.Y, p.Width, p.Height);
+        bool shown = panel.IsVisible;
+        if (shown && DesktopHost.GetScreenRect(panel) == rect) return;
+        panel.CloseNote();
+        if (shown) { DesktopHost.Move(panel, rect); return; }
+        panel.Show();
+        DesktopHost.Pin(panel, rect);
+        LevelNotePanel();
+    }
+
+    /// <summary>Keep the memo panel at the board's level: pinned on the desktop, or raised right behind the floating board.</summary>
+    private void LevelNotePanel()
+    {
+        if (_notePanel is not { IsVisible: true } panel) return;
+        panel.Frame.IsHitTestVisible = !_editMode;
+        if (_editMode || DesktopHost.IsFloating(this)) DesktopHost.FloatBehind(panel, this);
+        else if (!panel.IsActive && !panel.IsMouseOver) DesktopHost.Repin(panel);     // re-ordering would also move its open tooltip
+    }
+
+    /// <summary>The memo window saves on its own; while it is open (and once after it closes) look for changes.</summary>
+    private void WatchNotesWindow()
+    {
+        bool open = Application.Current.Windows.OfType<NotesWindow>().Any();
+        if (open || _notesWindowSeen) UpdateNotePanel(); else PlaceNotePanel();
+        _notesWindowSeen = open;
+    }
 
     // ---- content lock --------------------------------------------------------------
 
@@ -305,6 +371,8 @@ public partial class MainWindow : Window
         _attached = DesktopHost.Pin(this, _rect);
         Log($"pin -> {_attached} {DesktopHost.LastDiagnostics}");
         _timer ??= StartTimer();
+        UpdateNotePanel();
+        LevelNotePanel();
         UpdateIconHoles();
     }
 
@@ -314,7 +382,7 @@ public partial class MainWindow : Window
     // board works as usual. Dragging an icon onto the board makes the whole board click-through until the mouse button is released,
     // so the icon can be dropped anywhere on it. No holes while the board floats or while its editor / chat box is open.
 
-    private string _iconHoleKey = "";
+    private string _iconHoleKey = "", _panelHoleKey = "";
     private bool _dragPassThrough;
     private System.Windows.Threading.DispatcherTimer? _dragPassTimer;
 
@@ -325,45 +393,58 @@ public partial class MainWindow : Window
     internal void UpdateIconHoles()
     {
         if (!IconHolesWanted || Frame.ActualWidth <= 0 || Frame.ActualHeight <= 0) { ClearIconHoles(); return; }
-        var win = DesktopHost.GetScreenRect(this);
-        var holes = DesktopIcons.GetScreenRects()
+        var icons = DesktopIcons.GetScreenRects();
+        CutIconHoles(this, Frame, icons, ref _iconHoleKey);
+        if (_notePanel is { IsVisible: true } panel) CutIconHoles(panel, panel.Frame, icons, ref _panelHoleKey);
+    }
+
+    private static void CutIconHoles(Window window, FrameworkElement frame, List<DesktopHost.RectInt> icons, ref string lastKey)
+    {
+        var win = DesktopHost.GetScreenRect(window);
+        var holes = icons
             .Where(r => r.X < win.X + win.Width && r.X + r.Width > win.X && r.Y < win.Y + win.Height && r.Y + r.Height > win.Y)
             .ToList();
-        string key = $"{win}|{Frame.ActualWidth:F1}x{Frame.ActualHeight:F1}|{string.Join(";", holes)}";
-        if (key == _iconHoleKey) return;
-        _iconHoleKey = key;
+        string key = $"{win}|{frame.ActualWidth:F1}x{frame.ActualHeight:F1}|{string.Join(";", holes)}";
+        if (key == lastKey) return;
+        lastKey = key;
         Log($"icon holes: {holes.Count} {string.Join(" ", holes.Select(r => $"({r.X},{r.Y} {r.Width}x{r.Height})"))}");
-        if (holes.Count == 0) { Frame.Clip = null; return; }
+        if (holes.Count == 0) { frame.Clip = null; return; }
 
         const int pad = 2;    // physical pixels around the icon's own rectangle (icon + label)
         var group = new GeometryGroup { FillRule = FillRule.Nonzero };
         foreach (var r in holes)
         {
-            var topLeft = Frame.PointFromScreen(new Point(r.X - pad, r.Y - pad));
-            var bottomRight = Frame.PointFromScreen(new Point(r.X + r.Width + pad, r.Y + r.Height + pad));
+            var topLeft = frame.PointFromScreen(new Point(r.X - pad, r.Y - pad));
+            var bottomRight = frame.PointFromScreen(new Point(r.X + r.Width + pad, r.Y + r.Height + pad));
             group.Children.Add(new RectangleGeometry(new Rect(topLeft, bottomRight), 6, 6));
         }
         var clip = new CombinedGeometry(GeometryCombineMode.Exclude,
-            new RectangleGeometry(new Rect(0, 0, Frame.ActualWidth, Frame.ActualHeight)), group);
+            new RectangleGeometry(new Rect(0, 0, frame.ActualWidth, frame.ActualHeight)), group);
         clip.Freeze();
-        Frame.Clip = clip;     // clipped pixels are fully transparent, and Windows sends clicks on them to the window below
+        frame.Clip = clip;     // clipped pixels are fully transparent, and Windows sends clicks on them to the window below
     }
 
     private void ClearIconHoles()
     {
-        _iconHoleKey = "";
+        _iconHoleKey = _panelHoleKey = "";
         if (Frame.Clip is not null) Frame.Clip = null;
+        if (_notePanel?.Frame.Clip is not null) _notePanel.Frame.Clip = null;
     }
 
     // The board accepts no drops; a drag coming in (an icon from the desktop, a file from Explorer) goes through to the desktop.
     protected override void OnPreviewDragEnter(DragEventArgs e)
     {
         base.OnPreviewDragEnter(e);
+        LetDragThrough(e);
+    }
+
+    private void LetDragThrough(DragEventArgs e)
+    {
         e.Effects = DragDropEffects.None;
         e.Handled = true;
         if (_editMode || !_attached || DesktopHost.IsFloating(this) || _dragPassThrough) return;
         _dragPassThrough = true;
-        DesktopHost.SetClickThrough(this, true);
+        SetClickThrough(true);
         if (_dragPassTimer is null)
         {
             _dragPassTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(100) };
@@ -373,11 +454,17 @@ public partial class MainWindow : Window
                 if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0) return;
                 _dragPassTimer!.Stop();
                 _dragPassThrough = false;
-                DesktopHost.SetClickThrough(this, false);
+                SetClickThrough(false);
                 UpdateIconHoles();    // a dropped icon gets its hole right away
             };
         }
         _dragPassTimer.Start();
+    }
+
+    private void SetClickThrough(bool on)
+    {
+        DesktopHost.SetClickThrough(this, on);
+        if (_notePanel is not null) DesktopHost.SetClickThrough(_notePanel, on);
     }
 
     protected override void OnPreviewDragOver(DragEventArgs e)
@@ -409,6 +496,7 @@ public partial class MainWindow : Window
         if (_editingDay is not null) CommitEditor();
         _peekBehind = null;
         Hide();
+        PlaceNotePanel();
     }
 
     internal void ToggleBoard() { if (IsVisible) HideBoard(); else ShowBoard(); }
@@ -428,10 +516,12 @@ public partial class MainWindow : Window
         {
             _peekBehind = new WeakReference<Window>(behind);
             DesktopHost.FloatBehind(this, behind);
+            LevelNotePanel();
             return;
         }
         _peekBehind = null;
         DesktopHost.Float(this);
+        LevelNotePanel();
         Activate();
         Focus();
     }
@@ -444,11 +534,13 @@ public partial class MainWindow : Window
         t.Tick += (_, _) =>
         {
             bool keepingPeek = _peekBehind is { } w && w.TryGetTarget(out var front) && front.IsVisible && front.IsActive;
-            if (!_editMode && IsVisible && !IsActive && !keepingPeek && !IsDragging && _busy == 0)
+            if (!_editMode && IsVisible && !IsActive && _notePanel is not { IsActive: true } && !keepingPeek && !IsDragging && _busy == 0)
             {
                 _peekBehind = null;
                 DesktopHost.Repin(this);
+                LevelNotePanel();
             }
+            WatchNotesWindow();
             if (!_dragPassThrough) UpdateIconHoles();
             if (Today() != _renderedToday && _editingDay is null && !IsDragging) Render();
             else ApplySkin();     // cheap unless the rotation moved on to the next picture
@@ -464,7 +556,8 @@ public partial class MainWindow : Window
         CancelDrag();
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();   // never lose typed text when focus moves away
-        else if (!_editMode && _attached && IsVisible) { _peekBehind = null; DesktopHost.Repin(this); }
+        // (a click on the memo panel leaves a raised board where it is; the timer lowers both once the user clicks elsewhere)
+        else if (!_editMode && _attached && IsVisible && _notePanel is not { IsMouseOver: true }) { _peekBehind = null; DesktopHost.Repin(this); LevelNotePanel(); }
     }
 
     public void SetEditMode(bool on)
@@ -479,6 +572,8 @@ public partial class MainWindow : Window
         {
             ClearIconHoles();
             DesktopHost.Float(this);
+            _notePanel?.CloseNote();
+            LevelNotePanel();
             EditHint.Visibility = EditOverlay.Visibility = Visibility.Visible;
             ShowActivated = true;
             Activate();
@@ -1338,7 +1433,7 @@ public partial class MainWindow : Window
     // After editing, drop back beneath the other windows instead of covering them.
     private void SendBack()
     {
-        if (!_editMode && _attached) DesktopHost.Repin(this);
+        if (!_editMode && _attached) { DesktopHost.Repin(this); LevelNotePanel(); }
         UpdateIconHoles();
     }
 
@@ -1480,6 +1575,7 @@ public partial class MainWindow : Window
         }
 
         RenderCountdownBar(text, font, headerSize + 1);
+        UpdateNotePanel();
     }
 
     private Dictionary<string, string> _countdownLabels = [];
