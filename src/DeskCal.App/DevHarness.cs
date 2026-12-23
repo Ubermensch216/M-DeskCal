@@ -550,15 +550,25 @@ internal static class DevHarness
             }
             DateOnly[] want = [today.AddDays(1), .. Enumerable.Range(1, 5).Select(i => today.AddDays(1 + 7 * i)), today.AddDays(29), today.AddDays(28), today.AddDays(28).AddMonths(-1)];
             Check("arrows and Page Up go from day to day, over the end of the month", start == today && visited.SequenceEqual(want.Cast<DateOnly?>()), $"{start:M/d} {string.Join(" ", visited.Select(v => $"{v:M/d}"))}");
-            board.GoToday();
-            board.FocusDay(today);
-            board.DevKey(System.Windows.Input.Key.Space, source);
-            bool listed = board.DevDayList() is not null;
-            board.CloseDayList();
-            board.DevKey(System.Windows.Input.Key.Enter, source);
-            bool writing = board.DevEditing == today;
-            board.CommitEditor();
-            Check("Space lists the day, Enter writes on it, the focus comes back", listed && writing && board.FocusedDay == today);
+            // the board really is the active window here: when someone uses the PC meanwhile it closes the list and gives up the focus, as it should, so try again
+            bool left = true, listed = false, writing = false, returned = false;
+            void Left(object? s, EventArgs e) => left = true;
+            board.Deactivated += Left;
+            for (int i = 0; i < 5 && left; i++)
+            {
+                left = false;
+                board.GoToday();
+                board.FocusDay(today);
+                board.DevKey(System.Windows.Input.Key.Space, source);
+                listed = board.DevDayList() is not null;
+                board.CloseDayList();
+                board.DevKey(System.Windows.Input.Key.Enter, source);
+                writing = board.DevEditing == today;
+                board.CommitEditor();
+                returned = board.FocusedDay == today;
+            }
+            board.Deactivated -= Left;
+            Check("Space lists the day, Enter writes on it, the focus comes back", listed && writing && returned, $"{listed} {writing} {returned}{(left ? ", the board kept losing the focus" : "")}");
             Check("a day has a name for screen readers", name is not null && name.Contains("오늘") && name.Contains("일정 ") && name.Contains("할 일 1개"), name ?? "(none)");
         }
         foreach (var e in new[] { trip, other }) events.SoftDelete(e.Id);
