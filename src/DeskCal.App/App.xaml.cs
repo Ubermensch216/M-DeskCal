@@ -145,6 +145,7 @@ public partial class App : System.Windows.Application
             Shutdown(3);
             return;
         }
+        bool firstRun = !File.Exists(dbPath);
         var db = new DeskCalDb(dbPath);
         db.Migrate();
         var settings = new SettingsStore(db);
@@ -253,7 +254,14 @@ public partial class App : System.Windows.Application
         var primary = new PixelRect(priWa.X, priWa.Y, priWa.Width, priWa.Height);
 
         int w = settings.GetInt("board.w", 640), h = settings.GetInt("board.h", 480);
-        if (w >= 320 && h >= 240)
+        if (firstRun && !snapshotMode)
+        {
+            var r = WindowBounds.FirstRun(primary);
+            _board.SetRect(new(r.X, r.Y, r.Width, r.Height));
+            // kept at once: on the next start the calendar is no longer new, and without this it would jump to the small default
+            settings.SetInt("board.x", r.X); settings.SetInt("board.y", r.Y); settings.SetInt("board.w", r.Width); settings.SetInt("board.h", r.Height);
+        }
+        else if (w >= 320 && h >= 240)
         {
             var saved = new PixelRect(settings.GetInt("board.x", 200), settings.GetInt("board.y", 150), w, h);
             var restored = WindowBounds.RestoreOrFallback(saved, screens, primary, new(200, 150, 640, 480));

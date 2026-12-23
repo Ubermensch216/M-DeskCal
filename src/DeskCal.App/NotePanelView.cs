@@ -34,7 +34,7 @@ internal sealed class NotePanelView : Border
     private BoardSettings _settings = new();
     private Rgb _behind;
 
-    private readonly TextBlock _header = new() { Text = "메모", FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(10, 0, 0, 6) };
+    private readonly TextBlock _header = new() { Text = "메모", FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(3, 0, 5, 1), Margin = new Thickness(7, 0, 0, 5) };
     private readonly Border _rule = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
 
     public NotePanelView()
@@ -83,6 +83,7 @@ internal sealed class NotePanelView : Border
         // the calendar's own weekday header and hairline, for a column of memos
         var palette = UiColors.Palette(settings);
         _header.Foreground = UiColors.Frozen(palette.Muted);
+        _header.Background = settings.SkinFolder.Length > 0 ? null : UiColors.Frozen(palette.Panel, (byte)Math.Round(palette.Backing(settings.BackgroundOpacity) * 255));
         _header.FontFamily = new FontFamily(settings.FontFamily);
         _header.FontSize = Math.Max(9, settings.FontSize - 2);
         _rule.Background = UiColors.Frozen(palette.Text, 0x22);
@@ -101,9 +102,9 @@ internal sealed class NotePanelView : Border
         var ink = NotePanel.Ink(_behind, opacity);
         var tip = new ToolTip { Background = UiColors.Frozen(paper), BorderBrush = Line, Padding = new Thickness(12, 9, 12, 10) };
         paper.A = (byte)Math.Max(1, Math.Round(opacity * 255));      // at 0 the window would let the mouse through to the desktop
-        var note = new Border
+        var note = new NamedBorder
         {
-            Tag = n, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), ToolTip = tip,
+            Tag = n, Focusable = true, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), ToolTip = tip,
             MinHeight = NotePanel.NoteHeight(size, 1), MaxHeight = NotePanel.NoteHeight(size, 2),
             Child = new Grid
             {
@@ -135,11 +136,9 @@ internal sealed class NotePanelView : Border
             if (OpenNoteId == n.Id) e.Handled = true;      // already unfolded
             else tip.Content = TipContent(n);
         };
-        note.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            if (OpenNoteId == n.Id) CloseNote(); else OpenNote(note);
-        };
+        note.MouseLeftButtonDown += (_, e) => { e.Handled = true; Toggle(); };
+        note.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Toggle(); } };
+        void Toggle() { if (OpenNoteId == n.Id) CloseNote(); else OpenNote(note); }
         return note;
     }
 

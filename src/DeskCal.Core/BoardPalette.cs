@@ -50,6 +50,9 @@ public sealed record BoardPalette(Rgb Text, Rgb Panel, bool IsLight)
     /// <summary>What the text lies on: the panel, at the default opacity at least, over a wallpaper of the opposite brightness.</summary>
     public Rgb Behind(double opacity) => Panel.Over(IsLight ? new(0x30, 0x30, 0x30) : new(0xD8, 0xD8, 0xD8), Math.Max(opacity, 0.8));
 
+    /// <summary>How much more of the panel's colour (0-0.7) must lie right behind the text when the panel itself lets a wallpaper of the opposite brightness through.</summary>
+    public double Backing(double opacity) => PhotoShade(Panel.Over(IsLight ? new(0x30, 0x30, 0x30) : new(0xD8, 0xD8, 0xD8), opacity));
+
     /// <summary>A small coloured mark (the ring of a to-do), moved towards the text colour until it stands out at 3 : 1.</summary>
     public Rgb Mark(Rgb color, double opacity)
     {

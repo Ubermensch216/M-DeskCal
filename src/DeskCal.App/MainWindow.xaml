@@ -88,7 +88,7 @@
                 <RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
 
-            <DockPanel Grid.Row="0" Margin="0,0,0,4">
+            <DockPanel x:Name="HeadRow" Grid.Row="0" Margin="0,0,0,4">
                 <!-- sync and settings: always at the right end -->
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
                     <!-- the last sync's warnings and errors, if any; the other numbers are in the sync button's tooltip -->
@@ -160,7 +160,8 @@
                 </Grid>
             </DockPanel>
 
-            <Grid x:Name="GridHost" Grid.Row="1"/>
+            <!-- one Tab stop: the arrow keys move between the days (OnKeyDown) -->
+            <Grid x:Name="GridHost" Grid.Row="1" KeyboardNavigation.TabNavigation="Once"/>
 
             <Border x:Name="CountdownBottom" Grid.Row="2">
                 <WrapPanel x:Name="CountdownBar"/>

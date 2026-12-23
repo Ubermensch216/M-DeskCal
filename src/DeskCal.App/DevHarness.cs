@@ -535,6 +535,32 @@ internal static class DevHarness
         Check("locking takes the bars away", board.DevBars().Count == 0);
         board.SetContentHidden(false);
         board.EnsureUnlocked = ask;
+
+        // the keyboard and what a screen reader is told
+        using (var source = new System.Windows.Interop.HwndSource(0, 0, 0, 0, 0, "", IntPtr.Zero))
+        {
+            string? name = board.DevCellName(today);
+            board.DevKey(System.Windows.Input.Key.Right, source);
+            var start = board.FocusedDay;
+            var visited = new List<DateOnly?>();
+            foreach (var k in new[] { System.Windows.Input.Key.Right, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Up, System.Windows.Input.Key.Left, System.Windows.Input.Key.PageUp })
+            {
+                board.DevKey(k, source);
+                visited.Add(board.FocusedDay);
+            }
+            DateOnly[] want = [today.AddDays(1), .. Enumerable.Range(1, 5).Select(i => today.AddDays(1 + 7 * i)), today.AddDays(29), today.AddDays(28), today.AddDays(28).AddMonths(-1)];
+            Check("arrows and Page Up go from day to day, over the end of the month", start == today && visited.SequenceEqual(want.Cast<DateOnly?>()), $"{start:M/d} {string.Join(" ", visited.Select(v => $"{v:M/d}"))}");
+            board.GoToday();
+            board.FocusDay(today);
+            board.DevKey(System.Windows.Input.Key.Space, source);
+            bool listed = board.DevDayList() is not null;
+            board.CloseDayList();
+            board.DevKey(System.Windows.Input.Key.Enter, source);
+            bool writing = board.DevEditing == today;
+            board.CommitEditor();
+            Check("Space lists the day, Enter writes on it, the focus comes back", listed && writing && board.FocusedDay == today);
+            Check("a day has a name for screen readers", name is not null && name.Contains("오늘") && name.Contains("일정 ") && name.Contains("할 일 1개"), name ?? "(none)");
+        }
         foreach (var e in new[] { trip, other }) events.SoftDelete(e.Id);
         board.Refresh();
         (board.Width, board.Height) = (w0, h0);

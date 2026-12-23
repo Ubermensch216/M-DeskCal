@@ -1,5 +1,8 @@
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Media;
 using DeskCal.Core;
 
 namespace DeskCal.App;
@@ -63,6 +66,52 @@ internal sealed class CellHead : Panel
     }
 }
 
+/// <summary>A border that a screen reader can see and that can take the keyboard's focus; its name is <see cref="AutomationProperties.NameProperty"/>.</summary>
+internal sealed class NamedBorder : Border
+{
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    private sealed class Peer(NamedBorder owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.DataItem;
+        protected override string GetClassNameCore() => nameof(NamedBorder);
+    }
+}
+
+/// <summary>A line's text with small marks at its right end. In a narrow cell the text goes first: the marks are only there when they leave it room to be read.</summary>
+internal sealed class MarkedText : Panel
+{
+    private readonly FrameworkElement _text, _marks;
+    private readonly double _least;
+
+    /// <param name="least">The width the text needs, unless it is shorter.</param>
+    public MarkedText(FrameworkElement text, FrameworkElement marks, double least)
+    {
+        (_text, _marks, _least) = (text, marks, least);
+        Children.Add(text);
+        Children.Add(marks);
+    }
+
+    protected override Size MeasureOverride(Size available)
+    {
+        _marks.Measure(new Size(double.PositiveInfinity, available.Height));
+        _text.Measure(new Size(double.PositiveInfinity, available.Height));
+        bool room = available.Width - _marks.DesiredSize.Width >= Math.Min(_least, _text.DesiredSize.Width);
+        _marks.Visibility = room ? Visibility.Visible : Visibility.Hidden;
+        double marks = room ? _marks.DesiredSize.Width : 0;
+        _text.Measure(new Size(Math.Max(0, available.Width - marks), available.Height));
+        return new Size(Math.Min(available.Width, _text.DesiredSize.Width + marks), Math.Max(_text.DesiredSize.Height, _marks.DesiredSize.Height));
+    }
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        double marks = _marks.Visibility == Visibility.Visible ? _marks.DesiredSize.Width : 0;
+        _text.Arrange(new Rect(0, 0, Math.Max(0, size.Width - marks), size.Height));
+        _marks.Arrange(new Rect(Math.Max(0, size.Width - marks), 0, marks, size.Height));
+        return size;
+    }
+}
+
 /// <summary>
 /// A day cell: its first line, then the lines of the day in the slots <see cref="WeekPanel"/> gives them. What is left out is counted
 /// ("+3개 더"), or beside the day number when there is no room for even one line.
@@ -89,7 +138,7 @@ internal sealed class CellPanel : Panel
     /// <summary>The number of lines left out, bars included.</summary>
     internal int Hidden => _fit.Hidden;
 
-    internal void Use(WeekFit.Day fit) { _fit = fit; InvalidateMeasure(); }
+    internal void Use(WeekFit.Day fit) { _fit = fit; InvalidateMeasure(); InvalidateVisual(); }
 
     /// <summary>Something at the right end of the first line for the moment, in place of the lunar date. Not shown where "+N" stands there.</summary>
     internal FrameworkElement? Corner
@@ -126,6 +175,12 @@ internal sealed class CellPanel : Panel
         _head.Measure(available);
         for (int i = 0; i < _fit.Slots.Length; i++) _lines[i].Measure(line);
         return new Size(0, Math.Min(available.Height, _head.Height + _fit.Rows * _lineHeight));
+    }
+
+    /// <summary>The background only lies behind the text, not in the empty part of the cell.</summary>
+    protected override void OnRender(DrawingContext dc)
+    {
+        if (Background is not null) dc.DrawRoundedRectangle(Background, null, new Rect(0, 0, ActualWidth, Math.Min(ActualHeight, _head.Height + _fit.Rows * _lineHeight + 2)), 5, 5);
     }
 
     protected override Size ArrangeOverride(Size size)

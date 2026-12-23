@@ -29,6 +29,19 @@ public class BoardPaletteTests
         Assert.True(new Rgb(255, 255, 255).Contrast(BoardPalette.Today) >= 4.5);
     }
 
+    [Theory]
+    [InlineData(0), InlineData(0.2), InlineData(0.4), InlineData(0.6), InlineData(1)]
+    public void The_backing_keeps_the_quieter_text_readable_on_a_clear_board(double opacity)
+    {
+        foreach (var (p, wall) in new[] { (For(new()), new Rgb(0xD8, 0xD8, 0xD8)), (For(LightBoard), new Rgb(0x30, 0x30, 0x30)) })
+        {
+            var behind = p.Panel.Over(p.Panel.Over(wall, opacity), p.Backing(opacity));
+            Assert.True(p.Muted.Contrast(behind) >= 4.45, $"{p.Muted.Contrast(behind):0.00}");
+        }
+        Assert.Equal(0, For(new()).Backing(1));
+        Assert.Equal(0, For(new()).Backing(new BoardSettings().BackgroundOpacity));
+    }
+
     [Fact]
     public void Colours_the_user_chose_are_never_replaced()
     {
