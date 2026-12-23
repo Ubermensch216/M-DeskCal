@@ -15,7 +15,7 @@ namespace DeskCal.App;
 
 /// <summary>
 /// The memo panel: one more column of the calendar, on the calendar's own background, with small sticky notes showing the titles, the text in
-/// a tooltip, and the whole memo unfolded on a click. Read only. <see cref="MainWindow"/> decides the side and the width.
+/// a tooltip, the whole memo unfolded on a click, and the memo window on a double-click. Read only. <see cref="MainWindow"/> decides the side and the width.
 /// </summary>
 internal sealed class NotePanelView : Border
 {
@@ -67,6 +67,27 @@ internal sealed class NotePanelView : Border
     }
 
     internal bool HasNotes => _notes.Count > 0;
+
+    /// <summary>A memo was double-clicked: open it in the memo window.</summary>
+    internal event Action<string>? OpenRequested;
+
+    private (string Id, int At, System.Drawing.Point Where)? _click;
+
+    /// <summary>
+    /// Is this click on a memo the second half of a double-click? Not by ClickCount: the first half unfolds the memo over its note, so the
+    /// second one lands on another window, where WPF counts from one again. The time is when the user clicked: unfolding may take a while.
+    /// </summary>
+    private bool IsDoubleClick(string id, int time)
+    {
+        var at = System.Windows.Forms.Cursor.Position;
+        var size = System.Windows.Forms.SystemInformation.DoubleClickSize;
+        bool second = _click is { } c && c.Id == id && time - c.At <= System.Windows.Forms.SystemInformation.DoubleClickTime
+            && Math.Abs(at.X - c.Where.X) <= size.Width && Math.Abs(at.Y - c.Where.Y) <= size.Height;
+        _click = second ? null : (id, time, at);
+        return second;
+    }
+
+    private void OpenInWindow(string id) { CloseNote(); OpenRequested?.Invoke(id); }
 
     /// <summary>The unfolded memo, if any.</summary>
     internal string? OpenNoteId { get; private set; }
@@ -136,7 +157,7 @@ internal sealed class NotePanelView : Border
             if (OpenNoteId == n.Id) e.Handled = true;      // already unfolded
             else tip.Content = TipContent(n);
         };
-        note.MouseLeftButtonDown += (_, e) => { e.Handled = true; Toggle(); };
+        note.MouseLeftButtonDown += (_, e) => { e.Handled = true; if (IsDoubleClick(n.Id, e.Timestamp)) OpenInWindow(n.Id); else Toggle(); };
         note.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Toggle(); } };
         void Toggle() { if (OpenNoteId == n.Id) CloseNote(); else OpenNote(note); }
         return note;
@@ -188,7 +209,7 @@ internal sealed class NotePanelView : Border
             },
         };
         // a popup's events go on to the note under it: a click inside must not fold it, nor the wheel move the panel
-        sheet.MouseDown += (_, e) => e.Handled = true;
+        sheet.MouseDown += (_, e) => { e.Handled = true; if (e.ChangedButton == MouseButton.Left && IsDoubleClick(n.Id, e.Timestamp)) OpenInWindow(n.Id); };
         sheet.MouseWheel += (_, e) => e.Handled = true;
         return sheet;
     }
@@ -241,10 +262,20 @@ internal sealed class NotePanelView : Border
     /// <summary>Dev aid: the notes' heights as laid out.</summary>
     internal IReadOnlyList<double> DevHeights => [.. _stack.Children.OfType<Border>().Select(b => b.ActualHeight)];
 
+    /// <summary>Dev aid: the memos shown, in their order.</summary>
+    internal IReadOnlyList<string> DevIds => [.. _notes.Select(n => n.Id)];
+
     /// <summary>Dev aid: how wide the notes are laid out.</summary>
     internal double DevNoteWidth => _stack.Children.OfType<Border>().First().ActualWidth;
 
     /// <summary>Dev aid: click the memo at this position through its real handler.</summary>
-    internal void DevClick(int index) =>
-        _stack.Children[index].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, Environment.TickCount, MouseButton.Left) { RoutedEvent = MouseLeftButtonDownEvent });
+    internal void DevClick(int index, bool soon = false)
+    {
+        if (!soon) _click = null;      // long after the click before
+        _stack.Children[index].RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, _click?.At ?? Environment.TickCount, MouseButton.Left) { RoutedEvent = MouseLeftButtonDownEvent });
+    }
+
+    /// <summary>Dev aid: click the unfolded memo, right after the click before.</summary>
+    internal void DevClickUnfolded() =>
+        _popup.Child.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, _click?.At ?? Environment.TickCount, MouseButton.Left) { RoutedEvent = Mouse.MouseDownEvent });
 }

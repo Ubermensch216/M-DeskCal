@@ -131,13 +131,13 @@ public partial class MainWindow : Window
     // The window is wider than the calendar by the panel's column, so both lie on one background (colour, photo, border, shadow).
     // _rect, which is what gets saved, stays the calendar's own rectangle: the calendar never moves or resizes because of the panel.
 
-    private NoteRepository? _notes;
+    private NoteOrder? _notes;
     private bool _notesWindowSeen;
     private int _panelLeft, _panelRight;      // the panel's width in physical pixels, on the side it is on
 
     private DesktopHost.RectInt WindowRect => new(_rect.X - _panelLeft, _rect.Y, _rect.Width + _panelLeft + _panelRight, _rect.Height);
 
-    internal void SetNotes(NoteRepository notes) { _notes = notes; UpdateNotePanel(); }
+    internal void SetNotes(NoteOrder notes) { _notes = notes; notes.Changed += UpdateNotePanel; UpdateNotePanel(); }
 
     /// <summary>Re-read the memos for the panel. Like everything the user wrote, they are not shown while the content is locked.</summary>
     private void UpdateNotePanel()

@@ -112,6 +112,11 @@ internal static class ModernUi
         public const string ChevronDown = "M6 9l6 6 6-6";
         public const string ThumbUp = "M14 9V5a3 3 0 0 0-3-3l-4 9v11h11.28a2 2 0 0 0 2-1.7l1.38-9a2 2 0 0 0-2-2.3H14zM7 22H4a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2h3";
         public const string ThumbDown = "M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3H10zM17 2h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17";
+        public const string Save = "M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2zM17 21v-8H7v8M7 3v5h8";
+        public const string Folder = "M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z";
+        public const string FolderMove = Folder + "M8 13.5h8M13 10.5l3 3-3 3";
+        public const string TrashRestore = Trash + "M12 18v-7M9 13.5l3-3 3 3";
+        public const string ListClear = "M3 6h18M3 12h8M3 18h8M15 12l6 6M21 12l-6 6";
         public const string RotateCcw = "M1 4v6h6M3.51 15a9 9 0 1 0 2.13-9.36L1 10";
     }
 
@@ -235,6 +240,17 @@ internal static class ModernUi
         var b = MakeBtn(text, click, CardBrush, HoverBrush, InkBrush, LineBrush);
         b.Padding = new Thickness(10, 4, 10, 4);
         b.FontSize = 12;
+        return b;
+    }
+
+    /// <summary>Make this button a square one with only an icon. The tooltip, there also while it is disabled, says what it does; screen readers get the name.</summary>
+    public static Button AsIcon(Button b, string iconData, string name, string tip)
+    {
+        b.Content = FlatIcon(iconData, b.Foreground, 17);
+        (b.Width, b.Height, b.Padding, b.Margin) = (34, 34, default, new Thickness(0, 0, 6, 0));
+        b.ToolTip = tip;
+        ToolTipService.SetShowOnDisabled(b, true);
+        System.Windows.Automation.AutomationProperties.SetName(b, name);
         return b;
     }
 

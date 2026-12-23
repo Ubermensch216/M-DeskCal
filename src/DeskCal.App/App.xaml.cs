@@ -42,6 +42,7 @@ public partial class App : System.Windows.Application
     private HistoryRepository? _historyRepo;
     private EventRepository? _eventRepo;
     private NoteRepository? _noteRepo;
+    private NoteOrder? _noteOrder;
     private TimetableRepository? _timetableRepo;
     private TagRepository? _tagRepo;
     private SettingsStore? _settingsStore;
@@ -228,7 +229,8 @@ public partial class App : System.Windows.Application
             _board.SetCalendar(_days);
             _board.SetSettingsStore(settings);
             _board.SetTags(_tagRepo);
-            _board.SetNotes(_noteRepo);
+            _board.SetNotes(_noteOrder = new NoteOrder(settings, _noteRepo));
+            _board.Notes.OpenRequested += id => OpenNotes(id);
             _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
             _board.CountdownsChanged += CountdownsChanged;
             _board.ApplySettings(_boardStore.Load());
@@ -424,13 +426,14 @@ public partial class App : System.Windows.Application
         UpdateCards();
     }
 
-    private void OpenNotes()
+    /// <summary>The memo window, with this memo open if there is one.</summary>
+    private void OpenNotes(string? id = null)
     {
         if (!EnsureUnlocked()) return;
-        NotesWindow.ShowOrActivate(_noteRepo!, _historyRepo!, new NoteFolders(_settingsStore!, _noteRepo!), new NotesSyncHost(
+        NotesWindow.ShowOrActivate(_noteRepo!, _historyRepo!, new NoteFolders(_settingsStore!, _noteRepo!), _noteOrder!, new NotesSyncHost(
             GitSyncFromNotes,
             () => OpenSettings(SettingsWindow.SyncTabIndex),
-            () => _gitSync?.Running ?? false));
+            () => _gitSync?.Running ?? false), id);
     }
 
     private void OpenTimetable() { if (EnsureUnlocked()) TimetableWindow.ShowOrActivate(_timetableRepo!, _settingsStore!, UpdateCards); }
@@ -1338,7 +1341,7 @@ public partial class App : System.Windows.Application
         menu.Items.Add(Entry("미완료 정리", ModernUi.Icons.Rollover, OpenRollover));
         menu.Items.Add(Entry("오늘 브리핑", ModernUi.Icons.Briefing, () => OpenBriefing(tab: BriefingTab.Today)));
         menu.Items.Add(Entry("기간 리포트", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
-        menu.Items.Add(Entry("메모", ModernUi.Icons.StickyNote, OpenNotes));
+        menu.Items.Add(Entry("메모", ModernUi.Icons.StickyNote, () => OpenNotes()));
 
         // Group 2: 화면 표시
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupDisplay, "화면 표시"));
