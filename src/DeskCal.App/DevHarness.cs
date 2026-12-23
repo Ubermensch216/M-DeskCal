@@ -288,14 +288,15 @@ internal static class DevHarness
         notes.Update(n1.Id, "장보기", "우유\n빵\n달걀\n치즈");
         var n2 = notes.Add("회의 메모", "안건 1. 일정 점검\n안건 2. 예산");
         var folders = new NoteFolders(settings, notes);
-        NotesWindow.Snapshot(notes, history, folders, Path.Combine(dir, "m9-notes.png"));
+        NotesWindow.Snapshot(notes, history, folders, new NoteOrder(settings, notes), Path.Combine(dir, "m9-notes.png"));
         Check("notes written and rendered", File.Exists(Path.Combine(dir, "m9-notes.png")) && notes.List().Count == 2 && history.List(EntityNames.Note, n1.Id).Count == 1);
 
         string editDb = Path.Combine(dir, $"m9-notes-edit-{Guid.NewGuid():N}.db");      // its own notes, away from the counts above
         var scratch = new DeskCalDb(editDb); scratch.Migrate();
         var (scratchNotes, scratchHistory) = (new NoteRepository(scratch, new SystemClock()), new HistoryRepository(scratch, new SystemClock()));
         var scratchFolders = new NoteFolders(new SettingsStore(scratch), scratchNotes);
-        foreach (var (name, ok, detail) in NotesWindow.EditCheck(scratchNotes, scratchHistory, scratchFolders))
+        var scratchOrder = new NoteOrder(new SettingsStore(scratch), scratchNotes);
+        foreach (var (name, ok, detail) in NotesWindow.EditCheck(scratchNotes, scratchHistory, scratchFolders, scratchOrder).Concat(NotesWindow.OpenCheck(board, notes)))
             Check("notes: " + name, ok, detail.ReplaceLineEndings(" "));
 
         // the window with folders, long titles and several selected notes, also at its smallest
@@ -309,9 +310,11 @@ internal static class DevHarness
             var n = scratchNotes.Add(title, text);
             scratchNotes.SetFolder(n.Id, folder); scratchNotes.SetPinned(n.Id, pin);
         }
-        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, Path.Combine(dir, "notes-folders.png"), selected: 3);
-        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, Path.Combine(dir, "notes-folder-view.png"), folder: "업무");
-        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, Path.Combine(dir, "notes-small.png"), 564, 441);
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, scratchOrder, Path.Combine(dir, "notes-folders.png"), selected: 3);
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, scratchOrder, Path.Combine(dir, "notes-folder-view.png"), folder: "업무");
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, scratchOrder, Path.Combine(dir, "notes-small.png"), 564, 441);
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, scratchOrder, Path.Combine(dir, "notes-small-empty.png"), 564, 441, folder: "빈 폴더", selected: 0);
+        NotesWindow.Snapshot(scratchNotes, scratchHistory, scratchFolders, scratchOrder, Path.Combine(dir, "notes-drag.png"), selected: 2, dragTo: 150);
         NotesWindow.SnapshotNameDialog(Path.Combine(dir, "notes-folder-name.png"));
         NotePanelChecks(board, notes, dir, Check);
 
@@ -431,6 +434,14 @@ internal static class DevHarness
         Step(() => panel.DevClick(1));
         Step(() => panel.SetNotes([samples[1]], new BoardSettings()));                                  // deleted while unfolded: folds
         check("memo panel unfolds and folds", seen.SequenceEqual(["p1", "p2", "p2", null, "p1", null]), string.Join(",", seen.Select(s => s ?? "-")));
+        panel.SetNotes(samples, new BoardSettings());
+        var asked = new List<string>();
+        panel.OpenRequested += asked.Add;
+        panel.DevClick(0); panel.DevClick(0); panel.DevClick(1); panel.DevClick(0, soon: true);      // clicks apart from each other, and quick ones on two memos
+        check("memo panel: single clicks open no window", asked.Count == 0 && panel.OpenNoteId == "p1", panel.OpenNoteId ?? "-");
+        panel.DevClick(1); panel.DevClickUnfolded();                                                  // the second click is on the unfolded memo
+        panel.DevClick(0); panel.DevClick(0, soon: true);                                             // or still on the note
+        check("memo panel: a double-click asks for the memo and folds it", asked.SequenceEqual(["p2", "p1"]) && panel.OpenNoteId is null, string.Join(",", asked));
         panel.SetNotes([], new BoardSettings());
         check("memo panel is empty without memos (hidden, also while locked)", !panel.HasNotes, "");
         var shown = notes.List().Where(NotePanel.Shows).Select(n => n.Title).ToList();
