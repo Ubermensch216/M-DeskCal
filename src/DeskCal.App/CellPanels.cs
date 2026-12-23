@@ -64,8 +64,8 @@ internal sealed class CellHead : Panel
 }
 
 /// <summary>
-/// A day cell: its first line, then as many of the day's lines as fit whole. What is left out is counted on the last line ("+3개 더"), or beside
-/// the day number when there is no room for even one line. Counted while laying out, so it is right for any window size, scale and font.
+/// A day cell: its first line, then the lines of the day in the slots <see cref="WeekPanel"/> gives them. What is left out is counted
+/// ("+3개 더"), or beside the day number when there is no room for even one line.
 /// </summary>
 internal sealed class CellPanel : Panel
 {
@@ -73,6 +73,7 @@ internal sealed class CellPanel : Panel
     private readonly IReadOnlyList<FrameworkElement> _lines;
     private readonly TextBlock _more;
     private readonly double _lineHeight;
+    private WeekFit.Day _fit = new([], 0, -1);
 
     public CellPanel(CellHead head, IReadOnlyList<FrameworkElement> lines, TextBlock more, double lineHeight)
     {
@@ -81,6 +82,14 @@ internal sealed class CellPanel : Panel
         foreach (var l in lines) Children.Add(l);
         Children.Add(more);
     }
+
+    /// <summary>The number of lines the day has of its own, without the bars.</summary>
+    internal int LineCount => _lines.Count;
+
+    /// <summary>The number of lines left out, bars included.</summary>
+    internal int Hidden => _fit.Hidden;
+
+    internal void Use(WeekFit.Day fit) { _fit = fit; InvalidateMeasure(); }
 
     /// <summary>Something at the right end of the first line for the moment, in place of the lunar date. Not shown where "+N" stands there.</summary>
     internal FrameworkElement? Corner
@@ -95,46 +104,97 @@ internal sealed class CellPanel : Panel
     }
     private FrameworkElement? _corner;
 
-    /// <summary>The number of lines left out.</summary>
-    internal int Hidden { get; private set; }
-
-    private int _capacity, _shown;
+    private bool MoreAbove => Hidden > 0 && _fit.MoreSlot < 0;
 
     protected override Size MeasureOverride(Size available)
     {
-        _capacity = WeekFit.Capacity(available.Height - _head.Height, _lineHeight);
-        (_shown, Hidden) = WeekFit.Fit(_lines.Count, _capacity);
-
         // Hidden, not Collapsed: changing to that while measuring would start another measure
-        for (int i = 0; i < _lines.Count; i++) _lines[i].Visibility = i < _shown ? Visibility.Visible : Visibility.Hidden;
+        for (int i = 0; i < _lines.Count; i++) _lines[i].Visibility = i < _fit.Slots.Length ? Visibility.Visible : Visibility.Hidden;
         _more.Visibility = Hidden > 0 ? Visibility.Visible : Visibility.Hidden;
         var line = new Size(available.Width, _lineHeight);
         if (Hidden > 0)
         {
-            _more.Text = _capacity > 0 ? $"+{Hidden}개 더" : $"+{Hidden}";
+            _more.Text = MoreAbove ? $"+{Hidden}" : $"+{Hidden}개 더";
             _more.Measure(line);
         }
-        bool moreAbove = Hidden > 0 && _capacity == 0;
         if (_corner is not null)
         {
-            _corner.Visibility = moreAbove ? Visibility.Hidden : Visibility.Visible;
+            _corner.Visibility = MoreAbove ? Visibility.Hidden : Visibility.Visible;
             _corner.Measure(new Size(available.Width, _head.Height));
         }
-        _head.Taken = moreAbove ? _more.DesiredSize.Width : _corner?.DesiredSize.Width ?? 0;
+        _head.Taken = MoreAbove ? _more.DesiredSize.Width : _corner?.DesiredSize.Width ?? 0;
         _head.Measure(available);
-        for (int i = 0; i < _shown; i++) _lines[i].Measure(line);
-        return new Size(0, Math.Min(available.Height, _head.Height + (_shown + (Hidden > 0 && _capacity > 0 ? 1 : 0)) * _lineHeight));
+        for (int i = 0; i < _fit.Slots.Length; i++) _lines[i].Measure(line);
+        return new Size(0, Math.Min(available.Height, _head.Height + _fit.Rows * _lineHeight));
     }
 
     protected override Size ArrangeOverride(Size size)
     {
+        Rect Slot(int i) => new(0, _head.Height + i * _lineHeight, size.Width, _lineHeight);
         _head.Arrange(new Rect(0, 0, size.Width, _head.Height));
         _corner?.Arrange(new Rect(Math.Max(0, size.Width - _corner.DesiredSize.Width), 0, _corner.DesiredSize.Width, _head.Height));
-        for (int i = 0; i < _shown; i++) _lines[i].Arrange(new Rect(0, _head.Height + i * _lineHeight, size.Width, _lineHeight));
-        if (Hidden > 0)
-            _more.Arrange(_capacity > 0
-                ? new Rect(0, _head.Height + _shown * _lineHeight, size.Width, _lineHeight)
-                : new Rect(Math.Max(0, size.Width - _more.DesiredSize.Width), 0, Math.Min(size.Width, _more.DesiredSize.Width), _head.Height));
+        for (int i = 0; i < _fit.Slots.Length; i++) _lines[i].Arrange(Slot(_fit.Slots[i]));
+        if (MoreAbove) _more.Arrange(new Rect(Math.Max(0, size.Width - _more.DesiredSize.Width), 0, Math.Min(size.Width, _more.DesiredSize.Width), _head.Height));
+        else if (Hidden > 0) _more.Arrange(Slot(_fit.MoreSlot));
+        return size;
+    }
+}
+
+/// <summary>
+/// One week: its day cells side by side, and over them a bar for each event of several days. What fits is worked out here, while laying out and
+/// for all seven days at once (<see cref="WeekFit"/>), so it is right for any window size, scale and font.
+/// </summary>
+internal sealed class WeekPanel : Panel
+{
+    private readonly IReadOnlyList<Border> _cells;
+    private readonly IReadOnlyList<(WeekFit.Bar Span, FrameworkElement Element)> _bars;
+    private readonly double _inset, _headHeight, _lineHeight;
+    private WeekFit.Week? _fit;
+    private int _capacity = -1;
+
+    /// <param name="inset">From the edge of a cell's column to what is in the cell: half the gap and the outline.</param>
+    public WeekPanel(IReadOnlyList<Border> cells, IReadOnlyList<(WeekFit.Bar Span, FrameworkElement Element)> bars, double inset, double headHeight, double lineHeight)
+    {
+        (_cells, _bars, _inset, _headHeight, _lineHeight) = (cells, bars, inset, headHeight, lineHeight);
+        foreach (var c in cells) Children.Add(c);
+        foreach (var (_, e) in bars) Children.Add(e);
+    }
+
+    /// <summary>The bars shown, with the columns they cross.</summary>
+    internal IEnumerable<(WeekFit.Bar Span, FrameworkElement Element)> ShownBars => _bars.Where((_, i) => _fit?.BarSlots[i] >= 0);
+
+    /// <summary>All bars, shown or not.</summary>
+    internal IReadOnlyList<(WeekFit.Bar Span, FrameworkElement Element)> Bars => _bars;
+
+    protected override Size MeasureOverride(Size available)
+    {
+        int capacity = WeekFit.Capacity(available.Height - 2 * _inset - _headHeight, _lineHeight);
+        if (_fit is null || capacity != _capacity)
+        {
+            _capacity = capacity;
+            _fit = WeekFit.Fit([.. _bars.Select(b => b.Span)], [.. _cells.Select(c => (c.Child as CellPanel)?.LineCount ?? 0)], capacity);
+            for (int i = 0; i < _cells.Count; i++) (_cells[i].Child as CellPanel)?.Use(_fit.Days[i]);
+            for (int i = 0; i < _bars.Count; i++) _bars[i].Element.Visibility = _fit.BarSlots[i] >= 0 ? Visibility.Visible : Visibility.Hidden;
+        }
+        double width = available.Width / _cells.Count, height = 0;
+        foreach (var c in _cells)
+        {
+            c.Measure(new Size(width, available.Height));
+            height = Math.Max(height, c.DesiredSize.Height);
+        }
+        foreach (var (span, e) in ShownBars) e.Measure(new Size(BarWidth(span, width), _lineHeight));
+        return new Size(0, Math.Min(height, available.Height));
+    }
+
+    private double BarWidth(WeekFit.Bar span, double column) => Math.Max(0, (span.To - span.From + 1) * column - 2 * _inset);
+
+    protected override Size ArrangeOverride(Size size)
+    {
+        double width = size.Width / _cells.Count;
+        for (int i = 0; i < _cells.Count; i++) _cells[i].Arrange(new Rect(i * width, 0, width, size.Height));
+        for (int i = 0; i < _bars.Count; i++)
+            if (_fit!.BarSlots[i] is >= 0 and var slot)
+                _bars[i].Element.Arrange(new Rect(_bars[i].Span.From * width + _inset, _inset + _headHeight + slot * _lineHeight, BarWidth(_bars[i].Span, width), _lineHeight));
         return size;
     }
 }

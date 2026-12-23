@@ -107,7 +107,7 @@ internal static class DevHarness
             SearchHistoryCountdownChecks(board, items, search, history, countdowns, today, dir, report);
             ExchangeChecks(exchange, dir, report);
             Milestone9Checks(board, items, events, days, notes, history, timetable, settings, exchange, dir, report);
-            CellChecks(board, items, events, days, tags, today, dir, report);
+            CellChecks(board, items, series, events, days, tags, today, dir, report);
         }
 
         File.WriteAllText(Path.Combine(dir, "selftest.txt"), report.ToString());
@@ -438,7 +438,7 @@ internal static class DevHarness
     }
 
     /// <summary>Overfull day cells: what is left out is counted right for every window size, font, order and filter, and the full list has it all.</summary>
-    private static void CellChecks(MainWindow board, ItemRepository items, EventRepository events, KoreanDays days, TagRepository? tags, DateOnly today, string dir, StringBuilder report)
+    private static void CellChecks(MainWindow board, ItemRepository items, EventSeriesService series, EventRepository events, KoreanDays days, TagRepository? tags, DateOnly today, string dir, StringBuilder report)
     {
         void Check(string name, bool ok, string detail = "") => report.AppendLine($"{(ok ? "PASS" : "FAIL")}: {name}{(detail.Length > 0 ? " -> " + detail : "")}");
         string key = today.ToString("yyyy-MM-dd");
@@ -473,7 +473,7 @@ internal static class DevHarness
         board.UpdateLayout();
         var list = board.DevDayList() ?? [];
         board.SaveSnapshot(Path.Combine(dir, "cell-list.png"), 1100, 681);
-        Check("the day's list has every line", before.Hidden > 0 && list.Count == total && before.Texts.All(list.Contains), $"{list.Count}/{total}");
+        Check("the day's list has every line", before.Hidden > 0 && list.Count == total && before.Texts.All(t => list.Any(l => l.TrimStart('↳', ' ') == t.Replace("이어짐", ""))), $"{list.Count}/{total}");
         var doneFlags = list.Where(t => t.Contains("할 일")).Select(t => items.GetByDay(key).OrderByDescending(i => i.Content.Length).First(i => t.Contains(i.Content)).Done).ToList();
         Check("done lines come last, the stored order stays", doneFlags.SequenceEqual(doneFlags.Order()) && items.GetByDay(key).Select(i => i.Id).SequenceEqual(stored));
 
@@ -499,6 +499,44 @@ internal static class DevHarness
             Check("the topic filter counts too", only is { Lines: 1, Hidden: 0 } && board.DevCells()[today].Lines == total, $"{only.Lines}, {board.DevCells()[today].Lines}");
             board.SetTopicFilter(null);
         }
+
+        // events of several days: one bar a week, over all their days
+        items.ReplaceDay(key, ["할 일"]);
+        var trip = series.Create(new EventDraft("막대 긴 일정", "", today.AddDays(-1), null, today.AddDays(8), null, RecurrenceRule.None, null, []));
+        var other = series.Create(new EventDraft("막대 겹친 일정", "", today, new TimeOnly(9, 0), today.AddDays(1), new TimeOnly(18, 0), RecurrenceRule.None, null, []));
+        (board.Width, board.Height) = (1650, 1022);
+        board.ApplySettings(plain);
+        board.UpdateLayout();
+        List<(DateOnly From, DateOnly To, string Text, double Opacity)> Bars(string title) => [.. board.DevBars().Where(b => b.Text.Contains(title))];
+        var shownDays = board.DevCells();
+        var covered = Bars("긴 일정").SelectMany(b => Enumerable.Range(0, b.To.DayNumber - b.From.DayNumber + 1).Select(b.From.AddDays)).ToList();
+        var expected = Enumerable.Range(-1, 10).Select(today.AddDays).Where(shownDays.ContainsKey).ToList();
+        board.SaveSnapshot(Path.Combine(dir, "bars.png"), 1650, 1022);
+        Check("a bar covers each of its days once", covered.SequenceEqual(expected) && Bars("겹친").Count > 0 && shownDays.Values.All(c => c.Whole), $"{Bars("긴 일정").Count} parts, {covered.Count} days");
+        board.ShowDayList(today);
+        board.UpdateLayout();
+        Check("the day's list has the bars as lines", board.DevDayList() is { } l && l.Count(t => t.Contains("막대")) == 2 && l.Count == shownDays[today].Lines);
+        board.CloseDayList();
+        if (tags is not null)
+        {
+            var tag = tags.GetOrCreate("막대점검");
+            tags.SetEntityTags(EntityNames.Event, trip.Id, [tag.Id]);
+            board.SetTopicFilter(tag.Id);
+            board.UpdateLayout();
+            bool only = Bars("긴 일정").Count > 0 && Bars("겹친").Count == 0;
+            board.SetTopicFilter(tag.Id, dimMode: true);
+            board.UpdateLayout();
+            Check("the topic filter hides or dims the other bars", only && Bars("겹친").All(b => b.Opacity == 0.25) && Bars("겹친").Count > 0 && Bars("긴 일정").Any(b => b.Opacity == 1));
+            board.SetTopicFilter(null);
+        }
+        board.EnsureUnlocked = () => false;
+        board.SetContentHidden(true);
+        board.UpdateLayout();
+        Check("locking takes the bars away", board.DevBars().Count == 0);
+        board.SetContentHidden(false);
+        board.EnsureUnlocked = ask;
+        foreach (var e in new[] { trip, other }) events.SoftDelete(e.Id);
+        board.Refresh();
         (board.Width, board.Height) = (w0, h0);
     }
 
