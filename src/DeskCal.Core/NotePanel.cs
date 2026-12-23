@@ -45,7 +45,10 @@ public static class NotePanel
     public static readonly Rgb DarkInk = new(0x04, 0x05, 0x04), LightInk = new(0xFF, 0xFF, 0xFF);
 
     /// <summary>The size of the events' text in the day cells, and so of the notes' titles, for the calendar's font size.</summary>
-    public static double TitleSize(double calendarFontSize) => Math.Max(9, calendarFontSize - 4);
+    public static double TitleSize(double calendarFontSize) => Math.Max(9, calendarFontSize - 2);
+
+    /// <summary>The smallest text on the calendar: lunar dates and the names of days.</summary>
+    public static double SmallSize(double calendarFontSize) => Math.Max(9, calendarFontSize - 4);
 
     /// <summary>The space above and below a note's title.</summary>
     public const double TitleTop = 4, TitleBottom = 5;

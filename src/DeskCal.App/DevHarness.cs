@@ -107,6 +107,7 @@ internal static class DevHarness
             SearchHistoryCountdownChecks(board, items, search, history, countdowns, today, dir, report);
             ExchangeChecks(exchange, dir, report);
             Milestone9Checks(board, items, events, days, notes, history, timetable, settings, exchange, dir, report);
+            CellChecks(board, items, series, events, days, tags, today, dir, report);
         }
 
         File.WriteAllText(Path.Combine(dir, "selftest.txt"), report.ToString());
@@ -185,9 +186,9 @@ internal static class DevHarness
         }
 
         var before = board.Settings;
-        host.Update(s => s with { Mode = DisplayMode.FloatingMonth, PastWeeks = 1, LineGap = 3, MoveDoneToBottom = true });
+        host.Update(s => s with { Mode = DisplayMode.FloatingMonth, PastWeeks = 1, LineGap = 3, MoveDoneToBottom = false });
         var saved = boardStore.Load();
-        bool ok = board.Settings.Mode == DisplayMode.FloatingMonth && saved.PastWeeks == 1 && saved.LineGap == 3 && saved.MoveDoneToBottom;
+        bool ok = board.Settings.Mode == DisplayMode.FloatingMonth && saved.PastWeeks == 1 && saved.LineGap == 3 && !saved.MoveDoneToBottom;
         report.AppendLine($"{(ok ? "PASS" : "FAIL")}: settings window change reaches the board and the database");
         board.SaveSnapshot(Path.Combine(dir, "settings-applied-floating.png"));
         host.ResetDefaults();
@@ -395,7 +396,7 @@ internal static class DevHarness
         Shot("many", plain, count: 20);
         check("memo panel scrolls when the memos do not fit", board.Notes.Scroller.ScrollableHeight > 0, "");
         check("memo panel notes are twice the 102 they were", board.Notes.DevNoteWidth == 204, $"{board.Notes.DevNoteWidth}");
-        double one = NotePanel.NoteHeight(11, 1), two = NotePanel.NoteHeight(11, 2);
+        double one = NotePanel.NoteHeight(NotePanel.TitleSize(15), 1), two = NotePanel.NoteHeight(NotePanel.TitleSize(15), 2);
         check("memo panel notes are as high as their titles need", board.Notes.DevHeights.Take(4).SequenceEqual([one, one, two, one]), string.Join(",", board.Notes.DevHeights.Take(4)));
         Shot("dark-125", plain, scale: 1.25);
         Shot("dark-150", plain, scale: 1.5);
@@ -434,6 +435,145 @@ internal static class DevHarness
         check("memo panel is empty without memos (hidden, also while locked)", !panel.HasNotes, "");
         var shown = notes.List().Where(NotePanel.Shows).Select(n => n.Title).ToList();
         check("memo panel shows the pinned stored memo only", shown.SequenceEqual(["장보기"]), string.Join(",", shown));
+    }
+
+    /// <summary>Overfull day cells: what is left out is counted right for every window size, font, order and filter, and the full list has it all.</summary>
+    private static void CellChecks(MainWindow board, ItemRepository items, EventSeriesService series, EventRepository events, KoreanDays days, TagRepository? tags, DateOnly today, string dir, StringBuilder report)
+    {
+        void Check(string name, bool ok, string detail = "") => report.AppendLine($"{(ok ? "PASS" : "FAIL")}: {name}{(detail.Length > 0 ? " -> " + detail : "")}");
+        string key = today.ToString("yyyy-MM-dd");
+        items.ReplaceDay(key, [.. Enumerable.Range(1, 14).Select(i => $"할 일 {i}")]);
+        foreach (var i in items.GetByDay(key).Where((_, n) => n % 3 == 0)) items.SetDone(i.Id, true);
+        var stored = items.GetByDay(key).Select(i => i.Id).ToList();
+        int total = stored.Count + EventOccurrences.Expand(events.GetAllActive(), events.GetExceptions(), today, today, days.Holidays.IsDayOff).Count();
+        var plain = new BoardSettings { Mode = DisplayMode.FixedMonth };
+        (double w0, double h0) = (board.Width, board.Height);
+        board.GoToday();
+
+        var bad = new List<string>();
+        int most = 0, least = int.MaxValue;
+        foreach (var (w, h) in new[] { (1650, 1022), (1428, 1022), (1100, 681), (640, 480), (512, 384) })
+            foreach (double f in new[] { 10.0, 15, 24 })
+            {
+                (board.Width, board.Height) = (w, h);
+                board.ApplySettings(plain with { FontSize = f });
+                board.UpdateLayout();
+                var cells = board.DevCells();
+                bad.AddRange(cells.Where(c => !c.Value.Whole).Select(c => $"{w}x{h} f{f} {c.Key:M/d}"));
+                if (cells[today].Lines != total) bad.Add($"{w}x{h} f{f}: {cells[today].Lines} lines of {total}");
+                (most, least) = (Math.Max(most, cells[today].Hidden), Math.Min(least, cells[today].Hidden));
+            }
+        Check("cells show whole lines and count the rest", bad.Count == 0 && least < most && most == total, bad.Count == 0 ? $"left out {least}-{most} of {total}" : string.Join(", ", bad.Take(5)));
+
+        (board.Width, board.Height) = (1100, 681);
+        board.ApplySettings(plain);
+        board.UpdateLayout();
+        var before = board.DevCells()[today];
+        board.ShowDayList(today);
+        board.UpdateLayout();
+        var list = board.DevDayList() ?? [];
+        board.SaveSnapshot(Path.Combine(dir, "cell-list.png"), 1100, 681);
+        Check("the day's list has every line", before.Hidden > 0 && list.Count == total && before.Texts.All(t => list.Any(l => l.TrimStart('↳', ' ') == t.Replace("이어짐", ""))), $"{list.Count}/{total}");
+        var doneFlags = list.Where(t => t.Contains("할 일")).Select(t => items.GetByDay(key).OrderByDescending(i => i.Content.Length).First(i => t.Contains(i.Content)).Done).ToList();
+        Check("done lines come last, the stored order stays", doneFlags.SequenceEqual(doneFlags.Order()) && items.GetByDay(key).Select(i => i.Id).SequenceEqual(stored));
+
+        var ask = board.EnsureUnlocked;
+        board.EnsureUnlocked = () => false;
+        board.SetContentHidden(true);
+        bool closed = board.DevDayList() is null;
+        board.ShowDayList(today);
+        board.UpdateLayout();
+        Check("locking closes the list and keeps it closed", closed && board.DevDayList() is null && board.DevCells().Values.All(c => c.Lines == 0 && c.Hidden == 0));
+        board.SetContentHidden(false);
+        board.EnsureUnlocked = ask;
+
+        if (tags is not null)
+        {
+            var tag = tags.GetOrCreate("넘침점검");
+            tags.SetEntityTags(EntityNames.Item, stored[1], [tag.Id]);
+            board.SetTopicFilter(tag.Id);
+            board.UpdateLayout();
+            var only = board.DevCells()[today];
+            board.SetTopicFilter(tag.Id, dimMode: true);
+            board.UpdateLayout();
+            Check("the topic filter counts too", only is { Lines: 1, Hidden: 0 } && board.DevCells()[today].Lines == total, $"{only.Lines}, {board.DevCells()[today].Lines}");
+            board.SetTopicFilter(null);
+        }
+
+        // events of several days: one bar a week, over all their days
+        items.ReplaceDay(key, ["할 일"]);
+        var trip = series.Create(new EventDraft("막대 긴 일정", "", today.AddDays(-1), null, today.AddDays(8), null, RecurrenceRule.None, null, []));
+        var other = series.Create(new EventDraft("막대 겹친 일정", "", today, new TimeOnly(9, 0), today.AddDays(1), new TimeOnly(18, 0), RecurrenceRule.None, null, []));
+        (board.Width, board.Height) = (1650, 1022);
+        board.ApplySettings(plain);
+        board.UpdateLayout();
+        List<(DateOnly From, DateOnly To, string Text, double Opacity)> Bars(string title) => [.. board.DevBars().Where(b => b.Text.Contains(title))];
+        var shownDays = board.DevCells();
+        var covered = Bars("긴 일정").SelectMany(b => Enumerable.Range(0, b.To.DayNumber - b.From.DayNumber + 1).Select(b.From.AddDays)).ToList();
+        var expected = Enumerable.Range(-1, 10).Select(today.AddDays).Where(shownDays.ContainsKey).ToList();
+        board.SaveSnapshot(Path.Combine(dir, "bars.png"), 1650, 1022);
+        Check("a bar covers each of its days once", covered.SequenceEqual(expected) && Bars("겹친").Count > 0 && shownDays.Values.All(c => c.Whole), $"{Bars("긴 일정").Count} parts, {covered.Count} days");
+        board.ShowDayList(today);
+        board.UpdateLayout();
+        Check("the day's list has the bars as lines", board.DevDayList() is { } l && l.Count(t => t.Contains("막대")) == 2 && l.Count == shownDays[today].Lines);
+        board.CloseDayList();
+        if (tags is not null)
+        {
+            var tag = tags.GetOrCreate("막대점검");
+            tags.SetEntityTags(EntityNames.Event, trip.Id, [tag.Id]);
+            board.SetTopicFilter(tag.Id);
+            board.UpdateLayout();
+            bool only = Bars("긴 일정").Count > 0 && Bars("겹친").Count == 0;
+            board.SetTopicFilter(tag.Id, dimMode: true);
+            board.UpdateLayout();
+            Check("the topic filter hides or dims the other bars", only && Bars("겹친").All(b => b.Opacity == 0.25) && Bars("겹친").Count > 0 && Bars("긴 일정").Any(b => b.Opacity == 1));
+            board.SetTopicFilter(null);
+        }
+        board.EnsureUnlocked = () => false;
+        board.SetContentHidden(true);
+        board.UpdateLayout();
+        Check("locking takes the bars away", board.DevBars().Count == 0);
+        board.SetContentHidden(false);
+        board.EnsureUnlocked = ask;
+
+        // the keyboard and what a screen reader is told
+        using (var source = new System.Windows.Interop.HwndSource(0, 0, 0, 0, 0, "", IntPtr.Zero))
+        {
+            string? name = board.DevCellName(today);
+            board.DevKey(System.Windows.Input.Key.Right, source);
+            var start = board.FocusedDay;
+            var visited = new List<DateOnly?>();
+            foreach (var k in new[] { System.Windows.Input.Key.Right, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Down, System.Windows.Input.Key.Up, System.Windows.Input.Key.Left, System.Windows.Input.Key.PageUp })
+            {
+                board.DevKey(k, source);
+                visited.Add(board.FocusedDay);
+            }
+            DateOnly[] want = [today.AddDays(1), .. Enumerable.Range(1, 5).Select(i => today.AddDays(1 + 7 * i)), today.AddDays(29), today.AddDays(28), today.AddDays(28).AddMonths(-1)];
+            Check("arrows and Page Up go from day to day, over the end of the month", start == today && visited.SequenceEqual(want.Cast<DateOnly?>()), $"{start:M/d} {string.Join(" ", visited.Select(v => $"{v:M/d}"))}");
+            // the board really is the active window here: when someone uses the PC meanwhile it closes the list and gives up the focus, as it should, so try again
+            bool left = true, listed = false, writing = false, returned = false;
+            void Left(object? s, EventArgs e) => left = true;
+            board.Deactivated += Left;
+            for (int i = 0; i < 5 && left; i++)
+            {
+                left = false;
+                board.GoToday();
+                board.FocusDay(today);
+                board.DevKey(System.Windows.Input.Key.Space, source);
+                listed = board.DevDayList() is not null;
+                board.CloseDayList();
+                board.DevKey(System.Windows.Input.Key.Enter, source);
+                writing = board.DevEditing == today;
+                board.CommitEditor();
+                returned = board.FocusedDay == today;
+            }
+            board.Deactivated -= Left;
+            Check("Space lists the day, Enter writes on it, the focus comes back", listed && writing && returned, $"{listed} {writing} {returned}{(left ? ", the board kept losing the focus" : "")}");
+            Check("a day has a name for screen readers", name is not null && name.Contains("오늘") && name.Contains("일정 ") && name.Contains("할 일 1개"), name ?? "(none)");
+        }
+        foreach (var e in new[] { trip, other }) events.SoftDelete(e.Id);
+        board.Refresh();
+        (board.Width, board.Height) = (w0, h0);
     }
 
     private static void MakePicture(string path, int w, int h, int variant)

@@ -332,7 +332,7 @@ public class BoardSettingsStoreTests
             ShowWeekNumbers = true, WeekRule = WeekNumberRule.FirstDayOfYear, OffDaysMask = 1 << (int)DayOfWeek.Sunday,
             ShowOffDays = false, FontFamily = "맑은 고딕", FontSize = 17.5, TextColor = "#EEEEEE", OffDayColor = "#FF0000",
             BackgroundColor = "#223344", BackgroundOpacity = 0.35, NoteOpacity = 0.45, Shadow = false, CellGap = 5,
-            TermColor = "#33CC99", MoveDoneToBottom = true, ShowReminderMark = false, LineGap = 4, PastWeeks = 2,
+            TermColor = "#33CC99", MoveDoneToBottom = false, ShowReminderMark = false, LineGap = 4, PastWeeks = 2,
         };
         store.Save(custom);
         Assert.Equal(custom, store.Load());
@@ -385,7 +385,7 @@ public class BoardSettingsStoreTests
         Assert.Equal(DisplayMode.FixedMonth, s.Mode);
         Assert.Equal(DayOfWeek.Sunday, s.FirstDayOfWeek);
         Assert.Equal(15, s.FontSize);
-        Assert.Equal(0.6, s.BackgroundOpacity);
+        Assert.Equal(new BoardSettings().BackgroundOpacity, s.BackgroundOpacity);
         Assert.Equal(1.0, s.NoteOpacity);
         Assert.Equal(8, s.MaxRows);
         Assert.False(s.ShowWeekNumbers);
@@ -403,4 +403,14 @@ public class BoardSettingsStoreTests
         Assert.Equal(11, f.Settings.GetInt("board.x", 0));
         Assert.Equal(11, f.Settings.GetInt("board.h", 0));
     }
+
+    [Theory]
+    [InlineData(RepeatKind.Weekday, 1, true)]
+    [InlineData(RepeatKind.LegalWorkDay, 1, true)]
+    [InlineData(RepeatKind.Daily, 1, true)]
+    [InlineData(RepeatKind.Daily, 3, false)]
+    [InlineData(RepeatKind.Weekly, 1, false)]
+    [InlineData(RepeatKind.None, 1, false)]
+    public void Only_what_is_on_every_working_day_is_routine(RepeatKind kind, int interval, bool routine) =>
+        Assert.Equal(routine, new RecurrenceRule { Kind = kind, Interval = interval }.IsRoutine);
 }

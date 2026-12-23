@@ -35,6 +35,17 @@ public class WindowBoundsTests
         Assert.Equal(new PixelRect(200, 0, 1464, 1032), restored);
     }
 
+    [Theory]
+    [InlineData(0, 0, 1920, 1032)]
+    [InlineData(-1366, 40, 1366, 728)]
+    [InlineData(0, 0, 600, 400)]
+    public void TheFirstWindowTakesHalfTheScreenAndStaysOnIt(int x, int y, int w, int h)
+    {
+        var r = WindowBounds.FirstRun(new(x, y, w, h));
+        Assert.True(r.Width * r.Height * 2 >= w * h);
+        Assert.True(r.X >= x && r.Y >= y && r.X + r.Width <= x + w && r.Y + r.Height <= y + h);
+    }
+
     [Fact]
     public void RestoresOrFallsBackWidgetPoints()
     {

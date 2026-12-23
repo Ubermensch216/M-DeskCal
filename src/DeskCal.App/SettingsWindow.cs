@@ -562,9 +562,8 @@ internal sealed class SettingsWindow : Window
         _sync.Add(() =>
         {
             var s = S;
-            var bg = UiColors.Parse(s.BackgroundColor, Color.FromRgb(0x10, 0x18, 0x20));
-            byte alpha = (byte)Math.Clamp((int)Math.Round(s.BackgroundOpacity * 255), 0, 255);
-            boardBox.Background = Frozen(Color.FromArgb(alpha, bg.R, bg.G, bg.B));
+            var p = UiColors.Palette(s);
+            boardBox.Background = UiColors.Frozen(p.Panel, (byte)Math.Clamp((int)Math.Round(s.BackgroundOpacity * 255), 0, 255));
 
             var holBg = string.IsNullOrEmpty(s.HolidayBgColor)
                 ? Brushes.Transparent
@@ -575,10 +574,7 @@ internal sealed class SettingsWindow : Window
 
             var ff = new FontFamily(s.FontFamily);
             double sz = Math.Clamp(s.FontSize, 10, 18);
-            var textBr = Frozen(UiColors.Parse(s.TextColor, Colors.White));
-            var holBr = Frozen(UiColors.Parse(s.HolidayColor, Color.FromRgb(0xFF, 0x6B, 0x6B)));
-            var offBr = Frozen(UiColors.Parse(s.OffDayColor, Color.FromRgb(0xFF, 0x7A, 0x7A)));
-            var termBr = Frozen(UiColors.Parse(s.TermColor, Color.FromRgb(0x8F, 0xD6, 0x94)));
+            var (textBr, holBr, offBr, termBr) = (UiColors.Frozen(p.Text), UiColors.Frozen(p.Holiday), UiColors.Frozen(p.Saturday), UiColors.Frozen(p.Term));   // the off day shown is a Saturday
 
             foreach (var tb in new[] { n1, n2, n3, t1!, t2!, t3! }) { tb.FontFamily = ff; tb.FontSize = sz; }
             n1.Foreground = textBr;

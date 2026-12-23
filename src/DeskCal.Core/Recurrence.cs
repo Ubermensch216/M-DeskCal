@@ -56,6 +56,9 @@ public sealed record RecurrenceRule
 
     public bool IsRepeating => Kind != RepeatKind.None;
 
+    /// <summary>On every day or every working day: part of the routine, so the calendar shows it quieter than what is special about a day.</summary>
+    public bool IsRoutine => Kind is RepeatKind.Weekday or RepeatKind.LegalWorkDay || (Kind == RepeatKind.Daily && Interval <= 1);
+
     // ---- serialisation ------------------------------------------------------
 
     private static readonly string[] Days = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"];

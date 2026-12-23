@@ -49,15 +49,15 @@ public sealed record BoardSettings
     public bool ShowHolidays { get; init; } = true;
     /// <summary>Memorial and traditional days that are not days off (어버이날, 정월대보름, ...).</summary>
     public bool ShowFestivals { get; init; } = true;
-    public string HolidayColor { get; init; } = "#FF6B6B";
+    public string HolidayColor { get; init; } = "#FF9E9E";
     public string HolidayBgColor { get; init; } = "";
-    public string TermColor { get; init; } = "#8FD694";
+    public string TermColor { get; init; } = "#A6E3A9";
 
     // ---- items ----
     public BulletStyle Bullet { get; init; } = BulletStyle.Dot;
     public bool ShowCompleted { get; init; } = true;
     /// <summary>Show finished items after the unfinished ones of the same day.</summary>
-    public bool MoveDoneToBottom { get; init; }
+    public bool MoveDoneToBottom { get; init; } = true;
     /// <summary>Draw the bell next to items that have a reminder.</summary>
     public bool ShowReminderMark { get; init; } = true;
     /// <summary>How topic tags appear inside calendar cells.</summary>
@@ -93,11 +93,12 @@ public sealed record BoardSettings
     // ---- appearance ----
     public string FontFamily { get; init; } = "Segoe UI, Malgun Gothic";
     public double FontSize { get; init; } = 15;
-    public string TextColor { get; init; } = "#FFFFFF";
-    public string OffDayColor { get; init; } = "#FF7A7A";
-    public string BackgroundColor { get; init; } = "#101820";
+    // a changed default colour goes into BoardPalette's lists too, so that boards saved with the old one still count as "not chosen"
+    public string TextColor { get; init; } = "#F3F6FA";
+    public string OffDayColor { get; init; } = "#FF9E9E";
+    public string BackgroundColor { get; init; } = "#0E1621";
     /// <summary>Background opacity 0.0-1.0.</summary>
-    public double BackgroundOpacity { get; init; } = 0.6;
+    public double BackgroundOpacity { get; init; } = 0.8;
     /// <summary>Opacity 0.0-1.0 of the sticky notes' paper in the memo panel (never of their text); on its own, not a part of <see cref="BackgroundOpacity"/>.</summary>
     public double NoteOpacity { get; init; } = 0.85;
     public bool Shadow { get; init; } = true;

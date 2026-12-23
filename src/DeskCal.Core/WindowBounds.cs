@@ -32,6 +32,13 @@ public static class WindowBounds
         return new(x, y, w, h);
     }
 
+    /// <summary>Where the calendar opens the very first time: a good half of the screen, at the right, away from the desktop icons.</summary>
+    public static PixelRect FirstRun(PixelRect screen)
+    {
+        int w = Math.Max(Math.Min(640, screen.Width), screen.Width * 72 / 100), h = Math.Max(Math.Min(480, screen.Height), screen.Height * 78 / 100), gap = Math.Min(screen.Width - w, screen.Height - h) / 8;
+        return new(screen.X + screen.Width - w - gap, screen.Y + gap, w, h);
+    }
+
     /// <summary>Restores a top-left widget position when it is visible on any screen; otherwise falls back inside <paramref name="primary"/>.</summary>
     public static (int X, int Y) RestorePointOrFallback(int x, int y, IReadOnlyList<PixelRect> screens, PixelRect primary, int fallbackX, int fallbackY)
     {

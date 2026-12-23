@@ -34,7 +34,7 @@ internal sealed class NotePanelView : Border
     private BoardSettings _settings = new();
     private Rgb _behind;
 
-    private readonly TextBlock _header = new() { Text = "메모", Opacity = 0.72, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 6) };
+    private readonly TextBlock _header = new() { Text = "메모", FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(3, 0, 5, 1), Margin = new Thickness(7, 0, 0, 5) };
     private readonly Border _rule = new() { Height = 1, VerticalAlignment = VerticalAlignment.Bottom };
 
     public NotePanelView()
@@ -81,12 +81,12 @@ internal sealed class NotePanelView : Border
         _stack.Children.Clear();
         foreach (var n in notes) _stack.Children.Add(MakeNote(n));
         // the calendar's own weekday header and hairline, for a column of memos
-        var text = UiColors.Parse(settings.TextColor, Colors.White);
-        _header.Foreground = UiColors.Frozen(text);
+        var palette = UiColors.Palette(settings);
+        _header.Foreground = UiColors.Frozen(palette.Muted);
+        _header.Background = settings.SkinFolder.Length > 0 ? null : UiColors.Frozen(palette.Panel, (byte)Math.Round(palette.Backing(settings.BackgroundOpacity) * 255));
         _header.FontFamily = new FontFamily(settings.FontFamily);
         _header.FontSize = Math.Max(9, settings.FontSize - 2);
-        text.A = 0x22;
-        _rule.Background = UiColors.Frozen(text);
+        _rule.Background = UiColors.Frozen(palette.Text, 0x22);
         _rule.Margin = new Thickness(settings.CellGap / 2.0, 0, settings.CellGap / 2.0, 0);
         _stack.Margin = new Thickness(settings.CellGap / 2.0 + 1, settings.CellGap / 2.0 + 2, settings.CellGap / 2.0 + 3, 0);    // room for the notes' shadows
         if (OpenNoteId is not { } id) return;
@@ -102,9 +102,9 @@ internal sealed class NotePanelView : Border
         var ink = NotePanel.Ink(_behind, opacity);
         var tip = new ToolTip { Background = UiColors.Frozen(paper), BorderBrush = Line, Padding = new Thickness(12, 9, 12, 10) };
         paper.A = (byte)Math.Max(1, Math.Round(opacity * 255));      // at 0 the window would let the mouse through to the desktop
-        var note = new Border
+        var note = new NamedBorder
         {
-            Tag = n, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), ToolTip = tip,
+            Tag = n, Focusable = true, Cursor = Cursors.Hand, Margin = new Thickness(0, 0, 0, 7), ToolTip = tip,
             MinHeight = NotePanel.NoteHeight(size, 1), MaxHeight = NotePanel.NoteHeight(size, 2),
             Child = new Grid
             {
@@ -136,11 +136,9 @@ internal sealed class NotePanelView : Border
             if (OpenNoteId == n.Id) e.Handled = true;      // already unfolded
             else tip.Content = TipContent(n);
         };
-        note.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            if (OpenNoteId == n.Id) CloseNote(); else OpenNote(note);
-        };
+        note.MouseLeftButtonDown += (_, e) => { e.Handled = true; Toggle(); };
+        note.KeyDown += (_, e) => { if (e.Key is Key.Enter or Key.Space) { e.Handled = true; Toggle(); } };
+        void Toggle() { if (OpenNoteId == n.Id) CloseNote(); else OpenNote(note); }
         return note;
     }
 
@@ -169,7 +167,7 @@ internal sealed class NotePanelView : Border
     {
         const int maxLines = 14;
         var lines = NoteText.Parse(n.Content);
-        var body = Body(n, lines.Take(maxLines), _settings.FontSize - 2);
+        var body = Body(n, lines.Take(maxLines));
         if (lines.Count > maxLines) body.Children.Add(new TextBlock { Text = "…", Foreground = Muted });
         body.MaxWidth = 300; body.MaxHeight = 380; body.ClipToBounds = true;
         return body;
@@ -186,7 +184,7 @@ internal sealed class NotePanelView : Border
             Child = new ScrollViewer
             {
                 MaxHeight = 520, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false,
-                Padding = new Thickness(16, 13, 14, 15), Content = Body(n, NoteText.Parse(n.Content), _settings.FontSize),
+                Padding = new Thickness(16, 13, 14, 15), Content = Body(n, NoteText.Parse(n.Content)),
             },
         };
         // a popup's events go on to the note under it: a click inside must not fold it, nor the wheel move the panel
@@ -195,14 +193,14 @@ internal sealed class NotePanelView : Border
         return sheet;
     }
 
-    private StackPanel Body(Note n, IEnumerable<NoteLine> lines, double size)
+    private StackPanel Body(Note n, IEnumerable<NoteLine> lines)
     {
-        size = Math.Max(9, size);
+        double size = NotePanel.TitleSize(_settings.FontSize);      // the calendar's text, as on the closed note
         var body = new StackPanel();
         TextElement.SetFontFamily(body, new FontFamily(_settings.FontFamily));
         TextElement.SetFontSize(body, size);
         if (n.Title.Trim() is { Length: > 0 } title)
-            body.Children.Add(new TextBlock { Text = title, FontSize = size + 2, FontWeight = FontWeights.Bold, Foreground = Ink, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+            body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.Bold, Foreground = Ink, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
         if (string.IsNullOrWhiteSpace(n.Content)) return body;
         foreach (var line in lines)
         {
