@@ -18,6 +18,7 @@ public partial class App
         var stand = WpfColor.FromRgb(0x3A, 0x5F, 0x7A);
         string P(string name) => Path.Combine(dir, name);
 
+        System.Windows.Input.FocusManager.SetFocusedElement(board, null);      // the self-test before this leaves a day selected
         board.ApplySettings(new BoardSettings());
         board.GoToday();
 
