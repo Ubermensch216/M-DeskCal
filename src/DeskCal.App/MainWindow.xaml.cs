@@ -399,7 +399,8 @@ public partial class MainWindow : Window
         using (var dc = dv.RenderOpen())
         {
             dc.DrawRectangle(wallpaper ?? new SolidColorBrush(Color.FromRgb(0x3A, 0x5F, 0x7A)), null, new Rect(0, 0, w, h));
-            dc.DrawRectangle(new VisualBrush(root), null, new Rect(0, 0, w, h));
+            // the window's own area, one to one: a closed layer (the day's list, the memo panel) keeps the size it last had, and the brush would shrink everything to fit it in
+            dc.DrawRectangle(new VisualBrush(root) { ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(0, 0, w, h) }, null, new Rect(0, 0, w, h));
         }
         var bmp = new System.Windows.Media.Imaging.RenderTargetBitmap((int)(w * scale), (int)(h * scale), 96 * scale, 96 * scale, PixelFormats.Pbgra32);
         bmp.Render(dv);
@@ -1545,18 +1546,21 @@ public partial class MainWindow : Window
             GridHost.RowDefinitions.Add(new RowDefinition { Height = grid.Rows.Count == 1 ? GridLength.Auto : new GridLength(row.Cells.Any(c => c.IsToday) ? 1.25 : 1, GridUnitType.Star) });
 
         double headerSize = Math.Max(9, s.FontSize - 2);
+        bool dense = grid.Columns > 7;                // single-line modes: narrow cells
         if (backing is not null) Across(0, new Border { Background = backing });
         for (int c = 0; c < grid.Columns; c++)
         {
             var dow = grid.HeaderDays[c];
             bool isOff = s.ShowOffDays && s.IsOffDay(dow);
-            Place(new TextBlock
+            var name = new TextBlock
             {
                 Text = culture.DateTimeFormat.GetAbbreviatedDayName(dow),
                 Foreground = !isOff ? muted : dow == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off, FontFamily = font, FontSize = headerSize,
                 FontWeight = FontWeights.SemiBold,
-                Margin = new Thickness(s.CellGap / 2.0 + CellLine + CellInset, 0, 0, 6),      // above the day numbers
-            }, 0, c + colOffset);
+            };
+            FrameworkElement label = dense ? Narrow(name) : name;
+            label.Margin = dense ? new Thickness(s.CellGap / 2.0, 0, s.CellGap / 2.0, 6) : new Thickness(s.CellGap / 2.0 + CellLine + CellInset, 0, 0, 6);      // above the day numbers
+            Place(label, 0, c + colOffset);
         }
         // hairlines under the weekday labels and between the weeks, and a faint band behind this week
         void Across(int row, FrameworkElement e)
@@ -1572,7 +1576,6 @@ public partial class MainWindow : Window
             if (r < grid.Rows.Count) Across(r, new Border { Height = 1, VerticalAlignment = VerticalAlignment.Bottom, Background = UiColors.Frozen(_palette.Text, 0x22) });
         }
 
-        bool dense = grid.Columns > 7;                // single-line modes: narrow cells
         double dayFont = dense ? Math.Max(9, s.FontSize - 3) : s.FontSize;
         _weeks.Clear();
         for (int r = 0; r < grid.Rows.Count; r++)
@@ -1759,6 +1762,28 @@ public partial class MainWindow : Window
                     shown.Select(l => l.Text).ToList());
             }
         return result;
+    }
+
+    /// <summary>Dev aid: the texts on the board (weekdays, day numbers) that do not lie whole inside their column, and the smallest font size any of them is drawn at.</summary>
+    internal (List<string> Cut, double Smallest) DevCutTexts()
+    {
+        var (cut, smallest) = (new List<string>(), double.MaxValue);
+        void Look(TextBlock t, FrameworkElement column)
+        {
+            // what the text needs, against the room it was given: a TextBlock clips itself without saying so
+            var free = new TextBlock { Text = t.Text, FontFamily = t.FontFamily, FontSize = t.FontSize, FontWeight = t.FontWeight, UseLayoutRounding = t.UseLayoutRounding };
+            TextOptions.SetTextFormattingMode(free, TextOptions.GetTextFormattingMode(t));
+            free.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+            var room = System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(t).Width - t.Margin.Left - t.Margin.Right;
+            var at = t.TransformToAncestor(column).TransformBounds(new Rect(t.RenderSize));
+            if (free.DesiredSize.Width > room + 0.5 || at.Left < -0.5 || at.Right > column.ActualWidth + 0.5) cut.Add($"{t.Text} ({free.DesiredSize.Width:0.0} in {Math.Min(room, column.ActualWidth):0.0})");
+            smallest = Math.Min(smallest, t.FontSize * at.Height / Math.Max(1, t.ActualHeight));
+        }
+        IEnumerable<TextBlock> Texts(DependencyObject d) =>
+            d is TextBlock t ? [t] : Enumerable.Range(0, VisualTreeHelper.GetChildrenCount(d)).SelectMany(i => Texts(VisualTreeHelper.GetChild(d, i)));
+        foreach (var cell in _cells.Values) foreach (var t in Texts(cell)) Look(t, cell);
+        foreach (var label in GridHost.Children.OfType<FrameworkElement>().Where(e => Grid.GetRow(e) == 0 && e is not Border)) foreach (var t in Texts(label)) Look(t, label is TextBlock ? GridHost : label);
+        return (cut, smallest);
     }
 
     /// <summary>Dev aid: the bars on the board, week by week: first and last day, text and opacity.</summary>
@@ -1952,7 +1977,7 @@ public partial class MainWindow : Window
             CornerRadius = new CornerRadius(7), FocusVisualStyle = null,      // the outline changes its colour instead
             Background = Brushes.Transparent,          // transparent (not null) so empty cells are clickable
             BorderBrush = isHighlighted ? Brush("#FFC857", Colors.Gold) : cell.IsToday ? UiColors.Frozen(_palette.TodayLine) : Brushes.Transparent,
-            BorderThickness = new Thickness(CellLine),
+            BorderThickness = new Thickness(dense ? 1 : CellLine),      // always there, so nothing moves when it gets a colour
             ClipToBounds = true,
         };
         if (cell.IsBlank) return border;
@@ -2013,7 +2038,8 @@ public partial class MainWindow : Window
         Panel content;
         if (dense)
         {
-            content = new StackPanel { Children = { head } };
+            number.Margin = new Thickness(0);
+            content = new StackPanel { Children = { Narrow(number) } };
             if (events.Count > 0 || items.Any(i => s.ShowCompleted || !i.Done))
                 content.Children.Add(new TextBlock { Text = "•", Foreground = text, FontSize = size, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, -2, 0, 0) });
         }
@@ -2085,6 +2111,12 @@ public partial class MainWindow : Window
         return border;
     }
 
+
+    /// <summary>A text in the middle of a narrow column of the single-line modes, smaller where it would not fit ("12/1", a large font, wide gaps).</summary>
+    private static Viewbox Narrow(TextBlock text) => new()
+    {
+        Child = text, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center, Height = Math.Ceiling(text.FontFamily.LineSpacing * text.FontSize),
+    };
 
     /// <summary>The "+" in the corner of the cell under the mouse: one click opens the same editor as a double-click on the cell.</summary>
     private Button MakeAddButton(DateOnly day)

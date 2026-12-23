@@ -500,6 +500,37 @@ internal static class DevHarness
             board.SetTopicFilter(null);
         }
 
+        // single-line modes: up to 31 narrow cells, every day number whole
+        foreach (var line in new[] { plain with { Mode = DisplayMode.SingleLine }, plain with { Mode = DisplayMode.SingleLineFloating }, plain with { Mode = DisplayMode.SingleLineFloating, LineDays = 31 } })
+        {
+            var cutTexts = new List<string>();
+            double smallest = double.MaxValue;
+            foreach (var (w, h) in new[] { (640, 480), (1650, 1022) })
+                foreach (var look in new[] { line, line with { ShowWeekNumbers = true }, line with { FontSize = 24 }, line with { CellGap = 8 } })
+                {
+                    (board.Width, board.Height) = (w, h);
+                    board.ApplySettings(look);
+                    board.UpdateLayout();
+                    var (cut, small) = board.DevCutTexts();
+                    cutTexts.AddRange(cut.Select(c => $"{w} f{look.FontSize} gap{look.CellGap}: {c}"));
+                    if (ReferenceEquals(look, line)) smallest = Math.Min(smallest, small);
+                }
+            Check($"{line.Mode} of {(line.Mode == DisplayMode.SingleLine ? "a month" : line.LineDays + " days")} shows every day number whole", cutTexts.Count == 0,
+                cutTexts.Count == 0 ? $"smallest text {smallest:0.0}" : $"{cutTexts.Count} cut: {string.Join(", ", cutTexts.Take(4))}");
+        }
+
+        // a snapshot of a smaller window after a larger one, with the day's list closed in between, is not shrunk
+        (board.Width, board.Height) = (640, 480);
+        board.ApplySettings(plain);
+        string first = Path.Combine(dir, "shot-first.png"), again = Path.Combine(dir, "shot-again.png");
+        board.SaveSnapshot(first);
+        board.SaveSnapshot(Path.Combine(dir, "shot-large.png"), 1100, 681);
+        board.ShowDayList(today);
+        board.SaveSnapshot(Path.Combine(dir, "shot-large.png"), 1100, 681);
+        board.CloseDayList();
+        board.SaveSnapshot(again);
+        Check("a snapshot keeps its scale after a larger one", File.ReadAllBytes(first).SequenceEqual(File.ReadAllBytes(again)));
+
         // events of several days: one bar a week, over all their days
         items.ReplaceDay(key, ["할 일"]);
         var trip = series.Create(new EventDraft("막대 긴 일정", "", today.AddDays(-1), null, today.AddDays(8), null, RecurrenceRule.None, null, []));
