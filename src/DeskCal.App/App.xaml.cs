@@ -1400,7 +1400,7 @@ public partial class App : System.Windows.Application
         }
         AddModes("월 단위", divider: false,
             (DisplayMode.FixedMonth, "고정 월"),
-            (DisplayMode.FloatingMonth, "변동 월 (주 단위)"),
+            (DisplayMode.FloatingMonth, "변동 월(오늘 기준)"),
             (DisplayMode.FullMonth, "전체 월 (5줄 고정)"));
         AddModes("주 단위", divider: true,
             (DisplayMode.FloatingWeek, "오늘 기준 2주"),

@@ -3,7 +3,7 @@ namespace DeskCal.Core;
 /// <summary>How the calendar board arranges days.</summary>
 public enum DisplayMode
 {
-    /// <summary>MaxRows weeks starting at the week of the anchor date; navigation scrolls by pages of weeks.</summary>
+    /// <summary>MaxRows weeks centered on the anchor's week; navigation scrolls by pages of weeks.</summary>
     FloatingMonth = 0,
     /// <summary>The anchor's month; days outside it are left blank. Row count follows the month (4-6).</summary>
     FixedMonth = 1,
@@ -80,7 +80,7 @@ public sealed record BoardSettings
     public DayOfWeek FirstDayOfWeek { get; init; } = DayOfWeek.Sunday;
     /// <summary>Weeks shown by <see cref="DisplayMode.FloatingMonth"/> (2-8).</summary>
     public int MaxRows { get; init; } = 5;
-    /// <summary>Weeks before the anchor's week that <see cref="DisplayMode.FloatingMonth"/> also shows (0 to MaxRows-1).</summary>
+    /// <summary>Legacy setting kept for stored-settings compatibility; <see cref="DisplayMode.FloatingMonth"/> now centers the anchor's week automatically.</summary>
     public int PastWeeks { get; init; }
     public bool ShowWeekNumbers { get; init; }
     public WeekNumberRule WeekRule { get; init; } = WeekNumberRule.Iso;

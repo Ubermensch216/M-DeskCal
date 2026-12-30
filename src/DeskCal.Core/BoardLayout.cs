@@ -31,7 +31,7 @@ public static class BoardLayout
         var s = settings.Sanitized();
         return s.Mode switch
         {
-            DisplayMode.FloatingMonth => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek).AddDays(-7 * s.PastWeeks), s.MaxRows, blankOutside: false, anchor),
+            DisplayMode.FloatingMonth => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek).AddDays(-7 * FloatingMonthPastWeeks(s.MaxRows)), s.MaxRows, blankOutside: false, anchor),
             DisplayMode.FixedMonth => Month(anchor, today, s, rows: null, blankOutside: true),
             DisplayMode.FullMonth => Month(anchor, today, s, rows: 5, blankOutside: false),
             DisplayMode.FixedWeek => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek), rowCount: 2, blankOutside: false, anchor),
@@ -75,6 +75,9 @@ public static class BoardLayout
         previousToday != default && newToday != previousToday && IsAtToday(anchor, previousToday, settings)
             ? newToday
             : anchor;
+
+    /// <summary>Weeks shown before the anchor's week in <see cref="DisplayMode.FloatingMonth"/> so the anchor's week sits in the middle row.</summary>
+    public static int FloatingMonthPastWeeks(int maxRows) => (Math.Clamp(maxRows, 2, 8) - 1) / 2;
 
     public static DateOnly StartOfWeek(DateOnly date, DayOfWeek firstDay)
     {

@@ -235,7 +235,7 @@ internal sealed class SettingsWindow : Window
         var monthModes = new (string Label, DisplayMode Value, Func<UIElement> Glyph)[]
         {
             ("고정 월", DisplayMode.FixedMonth, () => Cells(7, 5, 6, 5, 2, i => i < 2 || i >= 32 ? 0 : 1)),
-            ("변동 월", DisplayMode.FloatingMonth, () => WithArrows(Cells(7, 4, 6, 5, 2, _ => 1), vertical: true)),
+            ("변동 월(오늘 기준)", DisplayMode.FloatingMonth, () => WithArrows(Cells(7, 5, 6, 3.5, 2, _ => 1, highlight: 17), vertical: true)),
             ("전체 월", DisplayMode.FullMonth, () => Cells(7, 5, 6, 5, 2, i => i < 2 || i >= 32 ? 0.35 : 1)),
         };
         var weekModes = new (string Label, DisplayMode Value, Func<UIElement> Glyph)[]
@@ -258,11 +258,9 @@ internal sealed class SettingsWindow : Window
         AddModeGroup("월 단위", monthModes, divider: false);
         AddModeGroup("주 단위", weekModes, divider: true);
 
-        var maxRows = RowCombo("최대 행", "변동 월에서 한 화면에 보이는 주 수", Range(2, 8), () => S.MaxRows, v => Apply(s => s with { MaxRows = v }));
-        var past = RowCombo("지난 주 표시", "변동 월에서 이번 주 앞에 보이는 지난 주 수", Range(0, 7), () => S.PastWeeks, v => Apply(s => s with { PastWeeks = v }));
+        var maxRows = RowCombo("최대 행", "변동 월(오늘 기준)에서 한 화면에 보이는 주 수 (오늘 중앙 배치)", Range(2, 8), () => S.MaxRows, v => Apply(s => s with { MaxRows = v }));
         Gate(maxRows, () => S.Mode == DisplayMode.FloatingMonth);
-        Gate(past, () => S.Mode == DisplayMode.FloatingMonth);
-        page.Children.Add(Card("표시 방식", Pad(modeGroups), maxRows, past));
+        page.Children.Add(Card("표시 방식", Pad(modeGroups), maxRows));
 
         var weekNumbers = RowToggle("주 번호", "오늘 기준 2주에서는 표시되지 않습니다", () => S.ShowWeekNumbers, v => Apply(s => s with { ShowWeekNumbers = v }));
         Gate(weekNumbers, () => S.Mode != DisplayMode.FloatingWeek);

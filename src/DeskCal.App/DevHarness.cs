@@ -188,9 +188,9 @@ internal static class DevHarness
         }
 
         var before = board.Settings;
-        host.Update(s => s with { Mode = DisplayMode.FloatingMonth, PastWeeks = 1, LineGap = 3, MoveDoneToBottom = false });
+        host.Update(s => s with { Mode = DisplayMode.FloatingMonth, MaxRows = 6, LineGap = 3, MoveDoneToBottom = false });
         var saved = boardStore.Load();
-        bool ok = board.Settings.Mode == DisplayMode.FloatingMonth && saved.PastWeeks == 1 && saved.LineGap == 3 && !saved.MoveDoneToBottom;
+        bool ok = board.Settings.Mode == DisplayMode.FloatingMonth && saved.MaxRows == 6 && saved.LineGap == 3 && !saved.MoveDoneToBottom;
         report.AppendLine($"{(ok ? "PASS" : "FAIL")}: settings window change reaches the board and the database");
         board.SaveSnapshot(Path.Combine(dir, "settings-applied-floating.png"));
         host.ResetDefaults();
@@ -630,7 +630,7 @@ internal static class DevHarness
         events.SetDone(todayDoneEv.Id, true);
         var upcomingEv = series.Create(new EventDraft("다가오는 발표", "", futureDay, new TimeOnly(15, 0), null, null, RecurrenceRule.None, "#FF6B6B", []));
 
-        var toneSettings = new BoardSettings { Mode = DisplayMode.FloatingMonth, PastWeeks = 1, MaxRows = 4 };
+        var toneSettings = new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = 4 };
         (board.Width, board.Height) = (1100, 681);
         board.GoToday();
         board.ApplySettings(toneSettings);

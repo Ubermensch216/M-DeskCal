@@ -70,14 +70,23 @@ public class BoardLayoutTests
     // ---- Floating month ----------------------------------------------------
 
     [Fact]
-    public void Floating_month_starts_at_the_anchors_week_and_flags_month_starts()
+    public void Floating_month_centers_the_anchors_week_and_flags_month_starts()
     {
-        var g = Build(new DateOnly(2026, 11, 11), new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = 4 });
-        Assert.Equal(4, g.Rows.Count);
-        Assert.Equal(new DateOnly(2026, 11, 8), g.Rows[0].Cells[0].Date);   // Sunday of that week
-        Assert.Equal(new DateOnly(2026, 12, 5), g.TitleEnd);
-        Assert.All(Cells(g), c => { Assert.True(c.InAnchorMonth); Assert.False(c.IsBlank); });
-        Assert.Equal([new DateOnly(2026, 12, 1)], Cells(g).Where(c => c.IsMonthStart).Select(c => c.Date));
+        var anchor = new DateOnly(2026, 11, 11);
+        var g4 = Build(anchor, new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = 4 });
+        Assert.Equal(4, g4.Rows.Count);
+        Assert.Equal(new DateOnly(2026, 11, 1), g4.Rows[0].Cells[0].Date);   // 1 week before anchor's week (Nov 8..14 on row 1)
+        Assert.Equal(new DateOnly(2026, 11, 8), g4.Rows[1].Cells[0].Date);
+        Assert.Equal(new DateOnly(2026, 11, 28), g4.TitleEnd);
+        Assert.All(Cells(g4), c => { Assert.True(c.InAnchorMonth); Assert.False(c.IsBlank); });
+        Assert.Equal([new DateOnly(2026, 11, 1)], Cells(g4).Where(c => c.IsMonthStart).Select(c => c.Date));
+
+        var g5 = Build(anchor, new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = 5 });
+        Assert.Equal(5, g5.Rows.Count);
+        Assert.Equal(new DateOnly(2026, 10, 25), g5.Rows[0].Cells[0].Date);  // 2 weeks before anchor's week -> middle row (row 2)
+        Assert.Equal(new DateOnly(2026, 11, 8), g5.Rows[2].Cells[0].Date);
+        Assert.Equal(new DateOnly(2026, 11, 28), g5.TitleEnd);
+        Assert.Equal([new DateOnly(2026, 11, 1)], Cells(g5).Where(c => c.IsMonthStart).Select(c => c.Date));
     }
 
     // ---- Weekly modes ------------------------------------------------------
@@ -407,24 +416,23 @@ public class BoardSettingsStoreTests
         Assert.Equal(2, s.PastWeeks);   // never more past weeks than rows - 1: the current week must stay visible
     }
 
-    [Fact]
-    public void Floating_month_shows_the_requested_number_of_past_weeks()
+    [Theory]
+    [InlineData(2, 0)]
+    [InlineData(3, 1)]
+    [InlineData(4, 1)]
+    [InlineData(5, 2)]
+    [InlineData(6, 2)]
+    [InlineData(7, 3)]
+    [InlineData(8, 3)]
+    public void Floating_month_centers_today_row_for_every_max_rows_regardless_of_legacy_past_weeks(int maxRows, int expectedRow)
     {
         var anchor = new DateOnly(2026, 11, 11);   // a Wednesday
-        var s = new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = 5, PastWeeks = 2, FirstDayOfWeek = DayOfWeek.Sunday };
+        var s = new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = maxRows, PastWeeks = 0, FirstDayOfWeek = DayOfWeek.Sunday };
         var g = BoardLayout.Build(anchor, anchor, s);
-        Assert.Equal(5, g.Rows.Count);
-        Assert.Equal(new DateOnly(2026, 10, 25), g.Rows[0].Cells[0].Date);                // two Sundays before the anchor's week
-        Assert.Contains(g.Rows[2].Cells, c => c.Date == anchor && c.IsToday);              // the current week is the third row
-        Assert.Equal(new DateOnly(2026, 11, 8), g.Rows[2].Cells[0].Date);
-    }
-
-    [Fact]
-    public void Past_weeks_default_keeps_the_old_floating_layout()
-    {
-        var anchor = new DateOnly(2026, 11, 11);
-        var g = BoardLayout.Build(anchor, anchor, new BoardSettings { Mode = DisplayMode.FloatingMonth });
-        Assert.Equal(new DateOnly(2026, 11, 8), g.Rows[0].Cells[0].Date);
+        Assert.Equal(maxRows, g.Rows.Count);
+        Assert.Equal(new DateOnly(2026, 11, 8).AddDays(-7 * expectedRow), g.Rows[0].Cells[0].Date);
+        Assert.Contains(g.Rows[expectedRow].Cells, c => c.Date == anchor && c.IsToday);
+        Assert.Equal(new DateOnly(2026, 11, 8), g.Rows[expectedRow].Cells[0].Date);
     }
 
     [Fact]
