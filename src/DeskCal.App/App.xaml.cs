@@ -1337,8 +1337,6 @@ public partial class App : System.Windows.Application
 
         WpfMenuItem Entry(string header, string? icon, Action click, bool? check = null, bool danger = false) =>
             ModernUi.MenuEntry(header, icon, click, check, danger);
-        WpfMenuItem Toggle(string header, string icon, bool on, Func<BoardSettings, BoardSettings> flip) =>
-            Entry(header, icon, () => UpdateSettings(flip), on);
 
         // Group 1: 일정 · 도구
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupTools, "일정 · 도구", topDivider: false));
@@ -1349,24 +1347,8 @@ public partial class App : System.Windows.Application
         menu.Items.Add(Entry("기간 리포트", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
         menu.Items.Add(Entry("메모", ModernUi.Icons.StickyNote, () => OpenNotes()));
 
-        // Group 2: 화면 표시
-        menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupDisplay, "화면 표시"));
-        var modeMenu = ModernUi.MenuEntry("표시 모드", ModernUi.Icons.Layout, null);
-        foreach (var (mode, name) in new[]
-                 {
-                     (DisplayMode.FixedMonth, "고정 월"), (DisplayMode.FloatingMonth, "변동 월 (주 단위)"), (DisplayMode.FullMonth, "전체 월 (5줄 고정)"),
-                     (DisplayMode.SingleLine, "고정 단일 행"), (DisplayMode.SingleLineFloating, "변동 단일 행 (오늘부터)"),
-                 })
-            modeMenu.Items.Add(Entry(name, null, () => UpdateSettings(x => x with { Mode = mode }), s.Mode == mode));
-        menu.Items.Add(modeMenu);
-
-        menu.Items.Add(Toggle("음력 표시", ModernUi.Icons.Moon, s.ShowLunar, x => x with { ShowLunar = !x.ShowLunar }));
-        menu.Items.Add(Toggle("공휴일 표시", ModernUi.Icons.Flag, s.ShowHolidays, x => x with { ShowHolidays = !x.ShowHolidays }));
-        menu.Items.Add(Toggle("주 번호 표시", ModernUi.Icons.Numbers123, s.ShowWeekNumbers, x => x with { ShowWeekNumbers = !x.ShowWeekNumbers }));
-        menu.Items.Add(Toggle("완료한 항목 표시", ModernUi.Icons.CheckSquare, s.ShowCompleted, x => x with { ShowCompleted = !x.ShowCompleted }));
-
-        // Topic filter submenu
-        var topicMenu = ModernUi.MenuEntry("주제 필터", ModernUi.Icons.Hash, null);
+        // Topic submenu
+        var topicMenu = ModernUi.MenuEntry("주제", ModernUi.Icons.Hash, null);
         topicMenu.Items.Add(Entry("전체 표시", null, () => board.SetTopicFilter(null, board.FilterDimMode), board.FilterTagId is null));
         if (_tagRepo is not null)
         {
@@ -1385,6 +1367,17 @@ public partial class App : System.Windows.Application
             topicMenu.Items.Add(Entry("주제 관리…", null, () => OpenSettings(SettingsWindow.TagsTabIndex)));
         }
         menu.Items.Add(topicMenu);
+
+        // Group 2: 화면 표시
+        menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupDisplay, "화면 표시"));
+        var modeMenu = ModernUi.MenuEntry("표시 모드", ModernUi.Icons.Layout, null);
+        foreach (var (mode, name) in new[]
+                 {
+                     (DisplayMode.FixedMonth, "고정 월"), (DisplayMode.FloatingMonth, "변동 월 (주 단위)"), (DisplayMode.FullMonth, "전체 월 (5줄 고정)"),
+                     (DisplayMode.SingleLine, "고정 단일 행"), (DisplayMode.SingleLineFloating, "변동 단일 행 (오늘부터)"),
+                 })
+            modeMenu.Items.Add(Entry(name, null, () => UpdateSettings(x => x with { Mode = mode }), s.Mode == mode));
+        menu.Items.Add(modeMenu);
 
         var opacityMenu = ModernUi.MenuEntry("배경 투명도", ModernUi.Icons.Droplet, null);
         foreach (int pct in new[] { 0, 20, 40, 60, 80, 100 })      // transparency: 0% = fully opaque, 100% = fully transparent (BackgroundOpacity is the opposite)
