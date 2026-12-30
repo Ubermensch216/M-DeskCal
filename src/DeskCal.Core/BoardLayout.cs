@@ -34,8 +34,8 @@ public static class BoardLayout
             DisplayMode.FloatingMonth => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek).AddDays(-7 * s.PastWeeks), s.MaxRows, blankOutside: false, anchor),
             DisplayMode.FixedMonth => Month(anchor, today, s, rows: null, blankOutside: true),
             DisplayMode.FullMonth => Month(anchor, today, s, rows: 5, blankOutside: false),
-            DisplayMode.FixedWeek => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek), rowCount: 1, blankOutside: false, anchor),
-            DisplayMode.FloatingWeek => Weeks(today, s, anchor, rowCount: 1, blankOutside: false, anchor, showWeekNumbers: false),
+            DisplayMode.FixedWeek => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek), rowCount: 2, blankOutside: false, anchor),
+            DisplayMode.FloatingWeek => Weeks(today, s, anchor, rowCount: 2, blankOutside: false, anchor, showWeekNumbers: false),
             _ => throw new InvalidOperationException(),
         };
     }
@@ -48,7 +48,7 @@ public static class BoardLayout
         return s.Mode switch
         {
             DisplayMode.FloatingMonth => anchor.AddDays(dir * 7 * s.MaxRows),
-            DisplayMode.FixedWeek or DisplayMode.FloatingWeek => anchor.AddDays(dir * 7),
+            DisplayMode.FixedWeek or DisplayMode.FloatingWeek => anchor.AddDays(dir * 14),
             _ => new DateOnly(anchor.Year, anchor.Month, 1).AddMonths(dir),
         };
     }

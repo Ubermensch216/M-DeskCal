@@ -240,8 +240,8 @@ internal sealed class SettingsWindow : Window
         };
         var weekModes = new (string Label, DisplayMode Value, Func<UIElement> Glyph)[]
         {
-            ("오늘 기준 일주일", DisplayMode.FloatingWeek, () => WithArrows(Cells(7, 1, 6, 22, 2, _ => 1, highlight: 0), vertical: false)),
-            ("오늘이 속한 일주일", DisplayMode.FixedWeek, () => Cells(7, 1, 6, 22, 2, _ => 1, highlight: 3)),
+            ("오늘 기준 2주", DisplayMode.FloatingWeek, () => WithArrows(Cells(7, 2, 6, 10, 2, _ => 1, highlight: 0), vertical: false)),
+            ("오늘이 속한 주부터 2주", DisplayMode.FixedWeek, () => Cells(7, 2, 6, 10, 2, _ => 1, highlight: 3)),
         };
         var modeGroups = new StackPanel();
         void AddModeGroup(string heading, (string Label, DisplayMode Value, Func<UIElement> Glyph)[] items, bool divider)
@@ -264,7 +264,7 @@ internal sealed class SettingsWindow : Window
         Gate(past, () => S.Mode == DisplayMode.FloatingMonth);
         page.Children.Add(Card("표시 방식", Pad(modeGroups), maxRows, past));
 
-        var weekNumbers = RowToggle("주 번호", "오늘 기준 일주일에서는 표시되지 않습니다", () => S.ShowWeekNumbers, v => Apply(s => s with { ShowWeekNumbers = v }));
+        var weekNumbers = RowToggle("주 번호", "오늘 기준 2주에서는 표시되지 않습니다", () => S.ShowWeekNumbers, v => Apply(s => s with { ShowWeekNumbers = v }));
         Gate(weekNumbers, () => S.Mode != DisplayMode.FloatingWeek);
         page.Children.Add(Card("표시 효과",
             weekNumbers,

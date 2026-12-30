@@ -1403,8 +1403,8 @@ public partial class App : System.Windows.Application
             (DisplayMode.FloatingMonth, "변동 월 (주 단위)"),
             (DisplayMode.FullMonth, "전체 월 (5줄 고정)"));
         AddModes("주 단위", divider: true,
-            (DisplayMode.FloatingWeek, "오늘 기준 일주일"),
-            (DisplayMode.FixedWeek, "오늘이 속한 일주일"));
+            (DisplayMode.FloatingWeek, "오늘 기준 2주"),
+            (DisplayMode.FixedWeek, "오늘이 속한 주부터 2주"));
         menu.Items.Add(modeMenu);
 
         var opacityMenu = ModernUi.MenuEntry("배경 투명도", ModernUi.Icons.Droplet, null);

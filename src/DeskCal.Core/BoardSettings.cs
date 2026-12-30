@@ -9,9 +9,9 @@ public enum DisplayMode
     FixedMonth = 1,
     /// <summary>The anchor's month on a constant 5 rows, neighbouring months' days shown dimmed.</summary>
     FullMonth = 2,
-    /// <summary>One calendar week (7 days) containing the anchor date, starting on FirstDayOfWeek.</summary>
+    /// <summary>Two calendar weeks (14 days) starting at the week containing the anchor date, aligned to FirstDayOfWeek.</summary>
     FixedWeek = 5,
-    /// <summary>One rolling week (7 days) starting on the anchor date itself.</summary>
+    /// <summary>Two rolling weeks (14 days) starting on the anchor date itself.</summary>
     FloatingWeek = 6,
 }
 

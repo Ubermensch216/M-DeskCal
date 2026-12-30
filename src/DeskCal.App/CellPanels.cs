@@ -8,6 +8,53 @@ using DeskCal.Core;
 namespace DeskCal.App;
 
 /// <summary>
+/// Opacity rules that soften completed entries and past calendar days so remaining events,
+/// upcoming schedules, and overdue unfinished to-dos stand out at a glance.
+/// </summary>
+internal static class CellVisualTone
+{
+    public const double DoneOpacityDark = 0.48;
+    public const double DoneOpacityLight = 0.54;
+    public const double PastEventOpacityDark = 0.56;
+    public const double PastEventOpacityLight = 0.62;
+    public const double PastHeadOpacityDark = 0.58;
+    public const double PastHeadOpacityLight = 0.64;
+    public const double PastJournalOpacityDark = 0.60;
+    public const double PastJournalOpacityLight = 0.66;
+    public const double OtherMonthOpacity = 0.42;
+    public const double OtherMonthDoneOpacity = 0.72;
+
+    public static double EventOpacity(bool done, bool isPast, bool isLight, bool inAnchorMonth = true)
+    {
+        if (!inAnchorMonth) return done ? OtherMonthDoneOpacity : 1.0;
+        if (done) return isLight ? DoneOpacityLight : DoneOpacityDark;
+        if (isPast) return isLight ? PastEventOpacityLight : PastEventOpacityDark;
+        return 1.0;
+    }
+
+    public static double ItemOpacity(bool done, bool isJournal, bool isPast, bool isLight, bool inAnchorMonth = true)
+    {
+        if (!inAnchorMonth) return done ? OtherMonthDoneOpacity : 1.0;
+        if (done) return isLight ? DoneOpacityLight : DoneOpacityDark;
+        if (isJournal && isPast) return isLight ? PastJournalOpacityLight : PastJournalOpacityDark;
+        // Unfinished to-dos stay at full opacity even on past days so overdue items stand out immediately.
+        return 1.0;
+    }
+
+    public static double HeadOpacity(bool isPast, bool isLight, bool inAnchorMonth = true)
+    {
+        if (!inAnchorMonth || !isPast) return 1.0;
+        return isLight ? PastHeadOpacityLight : PastHeadOpacityDark;
+    }
+
+    public static double MoreLinkOpacity(bool isPast, bool hasOpenTodo, bool isLight, bool inAnchorMonth = true)
+    {
+        if (!inAnchorMonth || !isPast || hasOpenTodo) return 1.0;
+        return isLight ? PastHeadOpacityLight : PastHeadOpacityDark;
+    }
+}
+
+/// <summary>
 /// The first line of a day cell: the day number, the name of the day beside it, the lunar date at the right end, all on one baseline.
 /// Where there is no room for all three the lunar date goes first (it is in the tooltip), then the name is trimmed.
 /// </summary>

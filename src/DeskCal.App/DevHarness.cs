@@ -513,7 +513,7 @@ internal static class DevHarness
             board.SetTopicFilter(null);
         }
 
-        // weekly modes: 7 full columns, exact date range and every shown line whole
+        // weekly modes: 2 rows x 7 columns (14 days), exact date range and every shown line whole
         foreach (var weekMode in new[] { plain with { Mode = DisplayMode.FixedWeek }, plain with { Mode = DisplayMode.FloatingWeek } })
         {
             var expectedStart = weekMode.Mode == DisplayMode.FixedWeek ? BoardLayout.StartOfWeek(today, weekMode.FirstDayOfWeek) : today;
@@ -525,9 +525,9 @@ internal static class DevHarness
                     board.ApplySettings(look);
                     board.UpdateLayout();
                     var weekCells = board.DevCells();
-                    ok &= weekCells.Count == 7 && weekCells.Keys.Min() == expectedStart && weekCells.Keys.Max() == expectedStart.AddDays(6) && weekCells.Values.All(c => c.Whole);
+                    ok &= weekCells.Count == 14 && weekCells.Keys.Min() == expectedStart && weekCells.Keys.Max() == expectedStart.AddDays(13) && weekCells.Values.All(c => c.Whole);
                 }
-            Check($"{weekMode.Mode} shows 7 days from {expectedStart:yyyy-MM-dd} with whole lines", ok);
+            Check($"{weekMode.Mode} shows 14 days from {expectedStart:yyyy-MM-dd} with whole lines", ok);
         }
 
         // a snapshot of a smaller window after a larger one, with the day's list closed in between, is not shrunk
@@ -613,7 +613,65 @@ internal static class DevHarness
             Check("Space lists the day, Enter writes on it, the focus comes back", listed && writing && returned, $"{listed} {writing} {returned}{(left ? ", the board kept losing the focus" : "")}");
             Check("a day has a name for screen readers", name is not null && name.Contains("오늘") && name.Contains("일정 ") && name.Contains("할 일 1개"), name ?? "(none)");
         }
-        foreach (var e in new[] { trip, other }) events.SoftDelete(e.Id);
+        // visual dimming: completed entries and past-day events soften while overdue open to-dos and upcoming events stay crisp
+        var pastDay = today.AddDays(-2);
+        var pastKey = pastDay.ToString("yyyy-MM-dd");
+        var futureDay = today.AddDays(2);
+        var prevPastItems = items.GetByDay(pastKey).Select(i => i.Content).ToList();
+        items.ReplaceDay(pastKey, ["미처리 할 일", "끝낸 할 일"]);
+        var pastDayItems = items.GetByDay(pastKey);
+        items.SetDone(pastDayItems[1].Id, true);
+        var pastJournal = items.AddJournal(pastKey, "지난 기록", null, null, null);
+        var pastEv = series.Create(new EventDraft("과거 미팅", "", pastDay, new TimeOnly(14, 0), null, new TimeOnly(15, 0), RecurrenceRule.None, "#74C0FC", []));
+        var pastDoneEv = series.Create(new EventDraft("과거 완료 일정", "", pastDay, null, null, null, RecurrenceRule.None, "#69DB7C", []));
+        events.SetDone(pastDoneEv.Id, true);
+        var pastBarEv = series.Create(new EventDraft("지난 출장", "", today.AddDays(-6), null, today.AddDays(-4), null, RecurrenceRule.None, "#FFA94D", []));
+        var todayDoneEv = series.Create(new EventDraft("오늘 완료 일정", "", today, new TimeOnly(11, 0), null, null, RecurrenceRule.None, "#B197FC", []));
+        events.SetDone(todayDoneEv.Id, true);
+        var upcomingEv = series.Create(new EventDraft("다가오는 발표", "", futureDay, new TimeOnly(15, 0), null, null, RecurrenceRule.None, "#FF6B6B", []));
+
+        var toneSettings = new BoardSettings { Mode = DisplayMode.FloatingMonth, PastWeeks = 1, MaxRows = 4 };
+        (board.Width, board.Height) = (1100, 681);
+        board.GoToday();
+        board.ApplySettings(toneSettings);
+        board.UpdateLayout();
+        var tones = board.DevCellTones();
+        double? LineOp(DateOnly d, string substr) => tones.TryGetValue(d, out var cell) ? cell.Lines.FirstOrDefault(l => l.Text.Contains(substr)).Opacity : null;
+        var pastBarOp = Bars("지난 출장").FirstOrDefault().Opacity;
+        var ongoingBarOp = Bars("긴 일정").FirstOrDefault().Opacity;
+        bool darkToneOk = tones.TryGetValue(pastDay, out var pastCell)
+            && pastCell.HeadOpacity == CellVisualTone.PastHeadOpacityDark
+            && tones[today].HeadOpacity == 1.0
+            && tones[futureDay].HeadOpacity == 1.0
+            && LineOp(pastDay, "미처리 할 일") == 1.0
+            && LineOp(pastDay, "끝낸 할 일") == CellVisualTone.DoneOpacityDark
+            && LineOp(pastDay, "지난 기록") == CellVisualTone.PastJournalOpacityDark
+            && LineOp(pastDay, "과거 미팅") == CellVisualTone.PastEventOpacityDark
+            && LineOp(pastDay, "과거 완료 일정") == CellVisualTone.DoneOpacityDark
+            && LineOp(today, "오늘 완료 일정") == CellVisualTone.DoneOpacityDark
+            && LineOp(futureDay, "다가오는 발표") == 1.0
+            && pastBarOp == CellVisualTone.PastEventOpacityDark
+            && ongoingBarOp == 1.0;
+        Check("done entries and past events are dimmed while open overdue to-dos and upcoming events stay crisp (dark)", darkToneOk,
+            $"head={tones.GetValueOrDefault(pastDay).HeadOpacity:0.##} open={LineOp(pastDay, "미처리 할 일"):0.##} done={LineOp(pastDay, "끝낸 할 일"):0.##} pastEv={LineOp(pastDay, "과거 미팅"):0.##} pastBar={pastBarOp:0.##} todayDone={LineOp(today, "오늘 완료 일정"):0.##} upcoming={LineOp(futureDay, "다가오는 발표"):0.##}");
+        board.SaveSnapshot(Path.Combine(dir, "tone-dark.png"), 1100, 681);
+
+        board.ApplySettings(toneSettings with { BackgroundColor = "#F7F7F5", TextColor = "#22262B", BackgroundOpacity = 0.85 });
+        board.UpdateLayout();
+        var lightTones = board.DevCellTones();
+        double? LightOp(DateOnly d, string substr) => lightTones.TryGetValue(d, out var cell) ? cell.Lines.FirstOrDefault(l => l.Text.Contains(substr)).Opacity : null;
+        bool lightToneOk = lightTones[pastDay].HeadOpacity == CellVisualTone.PastHeadOpacityLight
+            && LightOp(pastDay, "미처리 할 일") == 1.0
+            && LightOp(pastDay, "끝낸 할 일") == CellVisualTone.DoneOpacityLight
+            && LightOp(pastDay, "과거 미팅") == CellVisualTone.PastEventOpacityLight
+            && LightOp(futureDay, "다가오는 발표") == 1.0;
+        Check("done and past dimming adjusts cleanly on light board", lightToneOk);
+        board.SaveSnapshot(Path.Combine(dir, "tone-light.png"), 1100, 681);
+
+        items.SoftDelete(pastJournal.Id);
+        items.ReplaceDay(pastKey, prevPastItems);
+        foreach (var e in new[] { pastEv, pastDoneEv, pastBarEv, todayDoneEv, upcomingEv, trip, other }) events.SoftDelete(e.Id);
+        board.ApplySettings(plain);
         board.Refresh();
         (board.Width, board.Height) = (w0, h0);
     }

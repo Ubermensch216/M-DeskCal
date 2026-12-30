@@ -1773,6 +1773,20 @@ public partial class MainWindow : Window
     internal List<(DateOnly From, DateOnly To, string Text, double Opacity)> DevBars() =>
         [.. _weeks.SelectMany(w => w.Panel.ShownBars.Select(b => (w.Row.Cells[b.Span.From].Date, w.Row.Cells[b.Span.To].Date, LineText(b.Element), b.Element.Opacity)))];
 
+    /// <summary>Dev aid: per day, the head opacity and each cell line's text and opacity (excluding week bars).</summary>
+    internal Dictionary<DateOnly, (double HeadOpacity, IReadOnlyList<(string Text, double Opacity)> Lines)> DevCellTones()
+    {
+        var result = new Dictionary<DateOnly, (double, IReadOnlyList<(string, double)>)>();
+        foreach (var (date, border) in _cells)
+        {
+            if (border.Child is not CellPanel panel) continue;
+            double headOpacity = panel.Children.OfType<CellHead>().FirstOrDefault()?.Opacity ?? 1.0;
+            var lines = panel.Children.OfType<Border>().Select(l => (LineText(l), l.Opacity)).ToList();
+            result[date] = (headOpacity, lines);
+        }
+        return result;
+    }
+
     internal IReadOnlyList<string>? DevDayList() => _listDay is null ? null : DayListLines.Children.OfType<DependencyObject>().Select(LineText).ToList();
 
     private static string LineText(DependencyObject line) =>
@@ -1943,8 +1957,8 @@ public partial class MainWindow : Window
             if (!matches && !_filterDimMode) continue;
             var span = new WeekFit.Bar(Column(occ.Date), Column(occ.EndDate));
             var bar = MakeEventLine(occ, row.Cells[span.From].Date, text, font, NotePanel.TitleSize(_settings.FontSize), asBar: true);
-            if (!matches) bar.Opacity = 0.25;
-            else if (row.Cells.Skip(span.From).Take(span.To - span.From + 1).All(c => !c.InAnchorMonth)) bar.Opacity = Math.Min(bar.Opacity, 0.42);
+            if (!matches) bar.Opacity = Math.Min(bar.Opacity, 0.25);
+            else if (row.Cells.Skip(span.From).Take(span.To - span.From + 1).All(c => !c.InAnchorMonth)) bar.Opacity = Math.Min(bar.Opacity, CellVisualTone.OtherMonthOpacity);
             bars.Add((span, bar));
         }
         return bars;
@@ -1966,6 +1980,7 @@ public partial class MainWindow : Window
         if (cell.IsBlank) return border;
 
         var info = _calendar?.Get(cell.Date);
+        bool isPast = cell.Date < _renderedToday;
         bool isHoliday = s.ShowHolidays && info?.IsDayOff == true;
         bool isDayOffCell = isHoliday || (s.ShowOffDays && cell.IsOffDay);
 
@@ -1978,7 +1993,7 @@ public partial class MainWindow : Window
         else if (isDayOffCell && !string.IsNullOrWhiteSpace(s.HolidayBgColor))
         {
             var hc = UiColors.Parse(s.HolidayBgColor, Colors.Transparent);
-            if (hc.A > 0) border.Background = new SolidColorBrush(WithAlpha(hc, 0x44));
+            if (hc.A > 0) border.Background = new SolidColorBrush(WithAlpha(hc, (byte)(isPast ? 0x26 : 0x44)));
         }
 
         bool ownColor = border.Background is SolidColorBrush { Color.A: > 0 };
@@ -1990,7 +2005,7 @@ public partial class MainWindow : Window
             ? $"{cell.Date.Month}/{cell.Date.Day}"
             : cell.Date.Day.ToString(CultureInfo.InvariantCulture);
 
-        WpfBrush numberBrush = isHoliday ? UiColors.Frozen(_palette.Holiday) : !s.ShowOffDays || !cell.IsOffDay ? (cell.Date < _renderedToday ? UiColors.Frozen(_palette.Muted) : text)
+        WpfBrush numberBrush = isHoliday ? UiColors.Frozen(_palette.Holiday) : !s.ShowOffDays || !cell.IsOffDay ? text
             : cell.Date.DayOfWeek == DayOfWeek.Saturday ? UiColors.Frozen(_palette.Saturday) : off;
 
         var number = new TextBlock
@@ -2017,16 +2032,20 @@ public partial class MainWindow : Window
         }
 
         double itemSize = NotePanel.TitleSize(size);
+        bool hasOpenTodo = items.Any(i => !i.Done && !i.IsJournal && MatchesTopicFilter(_itemTags.GetValueOrDefault(i.Id)));
         var more = new TextBlock
         {
             Foreground = UiColors.Frozen(_palette.Link), FontFamily = font, FontSize = itemSize, FontWeight = FontWeights.Bold, Padding = new Thickness(CellInset, s.LineGap, CellInset, 0),
             Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "그날 전체 보기",
+            Opacity = CellVisualTone.MoreLinkOpacity(isPast, hasOpenTodo, _palette.IsLight, cell.InAnchorMonth),
         };
         more.MouseLeftButtonDown += (_, e) => { if (_editMode) return; e.Handled = true; ShowDayList(cell.Date); };
-        var content = new CellPanel(MakeHead(number, head, info, s, font, size), DayLines(cell.Date, items, events, withBars: false), more, LineHeight(font))
+        var cellHead = MakeHead(number, head, info, s, font, size);
+        cellHead.Opacity = CellVisualTone.HeadOpacity(isPast, _palette.IsLight, cell.InAnchorMonth);
+        var content = new CellPanel(cellHead, DayLines(cell.Date, items, events, withBars: false, inAnchorMonth: cell.InAnchorMonth), more, LineHeight(font))
         {
             Background = _backing > 0 && !ownColor ? UiColors.Frozen(_palette.Panel, (byte)Math.Round(_backing * 255)) : null,
-            Opacity = cell.InAnchorMonth ? 1.0 : 0.42,
+            Opacity = cell.InAnchorMonth ? 1.0 : CellVisualTone.OtherMonthOpacity,
         };
         border.Child = content;
 
@@ -2115,7 +2134,7 @@ public partial class MainWindow : Window
 
     /// <summary>The events and to-dos of a day, in the order they are shown, without those the topic filter hides.</summary>
     /// <param name="withBars">Also the events of several days, which the week shows as bars across its cells.</param>
-    private List<FrameworkElement> DayLines(DateOnly day, List<Item> items, List<EventOccurrence> events, bool withBars)
+    private List<FrameworkElement> DayLines(DateOnly day, List<Item> items, List<EventOccurrence> events, bool withBars, bool inAnchorMonth = true)
     {
         var s = _settings;
         var (text, font, size) = (UiColors.Frozen(_palette.Text), new FontFamily(s.FontFamily), NotePanel.TitleSize(s.FontSize));
@@ -2125,15 +2144,15 @@ public partial class MainWindow : Window
             bool matches = MatchesTopicFilter(tags);
             if (!matches && !_filterDimMode) return;
             var line = make();
-            if (!matches) line.Opacity = 0.25;
+            if (!matches) line.Opacity = Math.Min(line.Opacity, 0.25);
             lines.Add(line);
         }
 
-        foreach (var occ in events.Where(o => withBars || !o.IsMultiDay)) Add(_eventTags.GetValueOrDefault(occ.Event.Id), () => MakeEventLine(occ, day, text, font, size));
+        foreach (var occ in events.Where(o => withBars || !o.IsMultiDay)) Add(_eventTags.GetValueOrDefault(occ.Event.Id), () => MakeEventLine(occ, day, text, font, size, asBar: false, inAnchorMonth: inAnchorMonth));
         var shown = s.ShowCompleted ? items : items.Where(i => !i.Done).ToList();
         if (s.MoveDoneToBottom) shown = shown.OrderBy(i => i.Done).ToList();   // stable: keeps the written order inside each group
         int n = 0;
-        foreach (var item in shown) Add(_itemTags.GetValueOrDefault(item.Id), () => MakeLine(item, ++n, s, text, font, size, day));
+        foreach (var item in shown) Add(_itemTags.GetValueOrDefault(item.Id), () => MakeLine(item, ++n, s, text, font, size, day, inAnchorMonth: inAnchorMonth));
         return lines;
     }
 
@@ -2173,16 +2192,18 @@ public partial class MainWindow : Window
         _hidePrivateTags && tags is not null && tags.Any(t => t.IsPrivate);
 
     /// <param name="day">The day of the line; of a bar the first day it covers in its week.</param>
-    private FrameworkElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size, bool asBar = false)
+    private FrameworkElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size, bool asBar = false, bool inAnchorMonth = true)
     {
-        bool past = !asBar && day < _renderedToday, routine = !occ.IsMultiDay && RecurrenceRule.From(occ.Event).IsRoutine;
-        if (occ.Event.Done || past || routine) text = UiColors.Frozen(_palette.Muted);
+        bool past = asBar ? occ.EndDate < _renderedToday : day < _renderedToday;
+        bool routine = !occ.IsMultiDay && RecurrenceRule.From(occ.Event).IsRoutine;
+        bool done = occ.Event.Done;
+        double lineOpacity = CellVisualTone.EventOpacity(done, past, _palette.IsLight, inAnchorMonth);
+        if (routine && lineOpacity >= 1.0) text = UiColors.Frozen(_palette.Muted);
         var tags = _eventTags.TryGetValue(occ.Event.Id, out var tl) ? tl : null;
         bool masked = IsMaskedPrivate(tags);
         var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
         string? effectiveHex = occ.Event.Color ?? primaryTag?.Color;
         var color = effectiveHex is not null ? Brush(effectiveHex, Colors.LightSkyBlue) : DefaultEventBrush;
-        bool done = occ.Event.Done;
         string donePrefix = done ? "✓ " : "";
         string lead = day > occ.Date && !asBar ? "↳ " : "";
         string? time = day > occ.Date ? null : occ.StartTime is { } t ? $"{t:HH:mm}" : null;
@@ -2203,14 +2224,14 @@ public partial class MainWindow : Window
         if (time is not null)
         {
             // the start time is the scan key of a day: semibold and tabular so times line up across cells
-            var tr = new Run(time + " ") { FontWeight = routine ? FontWeights.Normal : FontWeights.SemiBold };
+            var tr = new Run(time + " ") { FontWeight = routine || past || done ? FontWeights.Normal : FontWeights.SemiBold };
             Typography.SetNumeralAlignment(tr, FontNumeralAlignment.Tabular);
             tb.Inlines.Add(tr);
         }
         tb.Inlines.Add(new Run(masked ? "🔒 비공개 일정" : occ.Event.Title) { FontWeight = asBar ? FontWeights.SemiBold : FontWeights.Normal });
 
         Border? leadingChip = !masked && primaryTag is not null && _settings.TagDisplay == TagCellDisplay.Chip
-            ? CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), text, font, done ? 0.5 : 1.0)
+            ? CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), text, font)
             : null;
 
         var marks = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
@@ -2245,15 +2266,18 @@ public partial class MainWindow : Window
         }
 
         // a soft chip in the event's own colour (left bar + faint tint): fainter on past days, none for a done event or an everyday routine
-        var tint = done || routine ? Brushes.Transparent : new SolidColorBrush(WithAlpha(color.Color, (byte)(asBar ? 0x57 : past ? 0x17 : 0x38)));
+        var tint = done || routine
+            ? Brushes.Transparent
+            : new SolidColorBrush(WithAlpha(color.Color, (byte)(asBar ? (past ? 0x26 : 0x57) : past ? 0x16 : 0x38)));
         var row = new Border
         {
             Margin = new Thickness(1, _settings.LineGap, 1, 0), Padding = new Thickness(3, 0, 4, 0), CornerRadius = new CornerRadius(1, 4, 4, 1),
             BorderBrush = color, BorderThickness = new Thickness(3, 0, 0, 0), Background = tint,
+            Opacity = lineOpacity,
             Cursor = System.Windows.Input.Cursors.Hand,
             Child = child,
         };
-        if (IsDraggedEvent(occ)) row.Opacity = 0.35;
+        if (IsDraggedEvent(occ)) row.Opacity = Math.Min(row.Opacity, 0.35);
         _eventRowElements.Add((occ.Event.Id, occ.Date, row));
         string dragLabel = (time is not null ? time + " " : "") + (masked ? "🔒 비공개 일정" : occ.Event.Title);
         row.MouseLeftButtonDown += (_, e) =>
@@ -2371,13 +2395,16 @@ public partial class MainWindow : Window
         RemindersChanged?.Invoke();
     }
 
-    private FrameworkElement MakeLine(Item item, int number, BoardSettings s, WpfBrush defaultText, FontFamily font, double size, DateOnly date)
+    private FrameworkElement MakeLine(Item item, int number, BoardSettings s, WpfBrush defaultText, FontFamily font, double size, DateOnly date, bool inAnchorMonth = true)
     {
+        bool isPast = date < _renderedToday;
+        double lineOpacity = CellVisualTone.ItemOpacity(item.Done, item.IsJournal, isPast, _palette.IsLight, inAnchorMonth);
         var row = new Grid();
         var line = new Border
         {
             Margin = new Thickness(1, s.LineGap, 1, 0), Padding = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(4), Child = row,
             Background = item.BgColor is { } bgHex ? new SolidColorBrush(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x3D)) : Brushes.Transparent,
+            Opacity = lineOpacity,
         };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -2388,7 +2415,7 @@ public partial class MainWindow : Window
         var primaryTag = tags is { Count: > 0 } ? tags[0] : null;
         var tagBrush = primaryTag is not null ? Brush(primaryTag.Color, Colors.LightSkyBlue) : null;
         var muted = UiColors.Frozen(_palette.Muted);
-        var fg = item.Done ? muted : item.TextColor is { } tc ? Brush(tc, Colors.White) : defaultText;
+        var fg = item.Done ? defaultText : item.TextColor is { } tc ? Brush(tc, Colors.White) : defaultText;
         bool tagColored = !masked && primaryTag is not null && s.TagDisplay == TagCellDisplay.ColorDot;
         var ring = tagColored ? UiColors.Frozen(_palette.Mark(UiColors.ToRgb(tagBrush!.Color), s.BackgroundOpacity)) : muted;
         FrameworkElement? marker =
@@ -2396,7 +2423,7 @@ public partial class MainWindow : Window
             : s.Bullet == BulletStyle.Number ? new TextBlock { Text = $"{number}.", Foreground = item.Done || !tagColored ? fg : ring, FontFamily = font, FontSize = size }
             : item.Done ? new System.Windows.Shapes.Path
             {
-                Data = CheckMark, Stroke = muted, StrokeThickness = 1.6, Width = size * 0.8, Height = size * 0.6, Stretch = Stretch.Uniform,
+                Data = CheckMark, Stroke = defaultText, StrokeThickness = 1.6, Width = size * 0.8, Height = size * 0.6, Stretch = Stretch.Uniform,
                 StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round,
             }
             : s.Bullet == BulletStyle.Dot || tagColored ? new System.Windows.Shapes.Ellipse { Width = Math.Round(size * 0.85), Height = Math.Round(size * 0.85), Stroke = ring, StrokeThickness = 1.6 }
@@ -2417,7 +2444,7 @@ public partial class MainWindow : Window
 
         if (primaryTag is not null && !masked && s.TagDisplay == TagCellDisplay.Chip)
         {
-            var chip = CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), defaultText, font, item.Done ? 0.45 : 1.0);
+            var chip = CellTagChip(primaryTag, Math.Max(8.0, size - 2.5), defaultText, font);
             Grid.SetColumn(chip, 1);
             row.Children.Add(chip);
         }
@@ -2441,7 +2468,7 @@ public partial class MainWindow : Window
         Grid.SetColumn(body, 2);
         row.Children.Add(body);
 
-        if (IsDraggedItem(item)) line.Opacity = 0.35;
+        if (IsDraggedItem(item)) line.Opacity = Math.Min(line.Opacity, 0.35);
         string dragLabel = masked ? "🔒 비공개 항목" : item.Content;
         var dragAccent = tagBrush ?? (item.TextColor is not null ? fg : DefaultEventBrush);
         line.MouseLeftButtonDown += (_, e) =>

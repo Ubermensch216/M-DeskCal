@@ -83,48 +83,49 @@ public class BoardLayoutTests
     // ---- Weekly modes ------------------------------------------------------
 
     [Fact]
-    public void Fixed_week_shows_calendar_week_containing_anchor_and_respects_first_day_of_week()
+    public void Fixed_week_shows_two_calendar_weeks_from_anchors_week_and_respects_first_day_of_week()
     {
         var sun = Build(new DateOnly(2026, 11, 11), new BoardSettings { Mode = DisplayMode.FixedWeek, FirstDayOfWeek = DayOfWeek.Sunday, ShowWeekNumbers = true });
-        Assert.Single(sun.Rows);
+        Assert.Equal(2, sun.Rows.Count);
         Assert.Equal(7, sun.Columns);
         Assert.Equal(new DateOnly(2026, 11, 8), sun.TitleStart);
-        Assert.Equal(new DateOnly(2026, 11, 14), sun.TitleEnd);
+        Assert.Equal(new DateOnly(2026, 11, 21), sun.TitleEnd);
         Assert.Equal(DayOfWeek.Sunday, sun.HeaderDays[0]);
         Assert.Equal(DayOfWeek.Saturday, sun.HeaderDays[6]);
         Assert.True(sun.HasWeekNumbers);
-        Assert.NotNull(sun.Rows[0].WeekNumber);
+        Assert.All(sun.Rows, r => Assert.NotNull(r.WeekNumber));
         Assert.All(Cells(sun), c => { Assert.True(c.InAnchorMonth); Assert.False(c.IsBlank); });
 
-        // Monday start crossing month boundary: Nov 1 (Sun) belongs to Mon Oct 26 .. Sun Nov 1.
+        // Monday start crossing month boundary: Nov 1 (Sun) belongs to Mon Oct 26 .. Sun Nov 1, followed by Nov 2 .. Nov 8.
         var mon = Build(Nov1, new BoardSettings { Mode = DisplayMode.FixedWeek, FirstDayOfWeek = DayOfWeek.Monday });
+        Assert.Equal(2, mon.Rows.Count);
         Assert.Equal(new DateOnly(2026, 10, 26), mon.TitleStart);
-        Assert.Equal(Nov1, mon.TitleEnd);
+        Assert.Equal(new DateOnly(2026, 11, 8), mon.TitleEnd);
         Assert.Equal(DayOfWeek.Monday, mon.HeaderDays[0]);
         Assert.Equal([Nov1], Cells(mon).Where(c => c.IsMonthStart).Select(c => c.Date));
         Assert.All(Cells(mon), c => { Assert.True(c.InAnchorMonth); Assert.False(c.IsBlank); });
     }
 
     [Fact]
-    public void Floating_week_starts_on_anchor_and_spans_seven_days()
+    public void Floating_week_starts_on_anchor_and_spans_fourteen_days()
     {
         var wed = new DateOnly(2026, 11, 11);
         var g = Build(wed, new BoardSettings { Mode = DisplayMode.FloatingWeek, FirstDayOfWeek = DayOfWeek.Sunday, ShowWeekNumbers = true }, today: wed);
-        Assert.Single(g.Rows);
+        Assert.Equal(2, g.Rows.Count);
         Assert.Equal(7, g.Columns);
         Assert.Equal(wed, g.TitleStart);
-        Assert.Equal(wed.AddDays(6), g.TitleEnd);
+        Assert.Equal(wed.AddDays(13), g.TitleEnd);
         Assert.Equal(DayOfWeek.Wednesday, g.HeaderDays[0]);
         Assert.Equal(DayOfWeek.Tuesday, g.HeaderDays[6]);
         Assert.True(g.Rows[0].Cells[0].IsToday);
         Assert.False(g.HasWeekNumbers);
-        Assert.Null(g.Rows[0].WeekNumber);
+        Assert.All(g.Rows, r => Assert.Null(r.WeekNumber));
         Assert.All(Cells(g), c => { Assert.True(c.InAnchorMonth); Assert.False(c.IsBlank); });
 
-        // Crosses year boundary: Dec 28 .. Jan 3
+        // Crosses year boundary: Dec 28 .. Jan 10
         var cross = Build(new DateOnly(2026, 12, 28), new BoardSettings { Mode = DisplayMode.FloatingWeek });
         Assert.Equal(new DateOnly(2026, 12, 28), cross.TitleStart);
-        Assert.Equal(new DateOnly(2027, 1, 3), cross.TitleEnd);
+        Assert.Equal(new DateOnly(2027, 1, 10), cross.TitleEnd);
         Assert.Equal([new DateOnly(2027, 1, 1)], Cells(cross).Where(c => c.IsMonthStart).Select(c => c.Date));
         Assert.All(Cells(cross), c => Assert.True(c.InAnchorMonth));
     }
@@ -148,10 +149,10 @@ public class BoardLayoutTests
     {
         var anchor = new DateOnly(2026, 11, 8);
         Assert.Equal(anchor.AddDays(7 * 5), BoardLayout.Step(anchor, +1, new BoardSettings { Mode = DisplayMode.FloatingMonth, MaxRows = 5 }));
-        Assert.Equal(anchor.AddDays(7), BoardLayout.Step(anchor, +1, new BoardSettings { Mode = DisplayMode.FixedWeek }));
-        Assert.Equal(anchor.AddDays(-7), BoardLayout.Step(anchor, -1, new BoardSettings { Mode = DisplayMode.FixedWeek }));
-        Assert.Equal(anchor.AddDays(7), BoardLayout.Step(anchor, +1, new BoardSettings { Mode = DisplayMode.FloatingWeek }));
-        Assert.Equal(anchor.AddDays(-7), BoardLayout.Step(anchor, -1, new BoardSettings { Mode = DisplayMode.FloatingWeek }));
+        Assert.Equal(anchor.AddDays(14), BoardLayout.Step(anchor, +1, new BoardSettings { Mode = DisplayMode.FixedWeek }));
+        Assert.Equal(anchor.AddDays(-14), BoardLayout.Step(anchor, -1, new BoardSettings { Mode = DisplayMode.FixedWeek }));
+        Assert.Equal(anchor.AddDays(14), BoardLayout.Step(anchor, +1, new BoardSettings { Mode = DisplayMode.FloatingWeek }));
+        Assert.Equal(anchor.AddDays(-14), BoardLayout.Step(anchor, -1, new BoardSettings { Mode = DisplayMode.FloatingWeek }));
         Assert.Equal(anchor, BoardLayout.Step(anchor, 0, new BoardSettings { Mode = DisplayMode.FloatingWeek }));
     }
 
