@@ -113,9 +113,80 @@ internal static class JournalMetaDialog
 /// </summary>
 internal static class TagDetailWindow
 {
-    private static Window? _open;
+    private sealed record OpenSession(
+        Window Window,
+        Action Refresh,
+        Func<IReadOnlyList<(string KindMark, string Text, bool Struck)>> ReadRows);
+
+    private static OpenSession? _session;
+    internal static bool DevOffscreen;
+    internal static Window? DevOpenWindow => Volatile.Read(ref _session)?.Window;
+
+    internal static IReadOnlyList<(string KindMark, string Text, bool Struck)> DevTimelineRows() =>
+        Volatile.Read(ref _session)?.ReadRows() ?? [];
 
     private enum FilterMode { All, Journal, Todo, Event }
+
+    internal enum TimelineKind { Todo, Event, Journal }
+
+    /// <summary>Refresh the open topic detail window after calendar edits, completion toggles, or sync/import.</summary>
+    public static void RefreshIfOpen()
+    {
+        if (Volatile.Read(ref _session) is not { } session) return;
+        var dispatcher = session.Window.Dispatcher;
+        if (dispatcher.HasShutdownStarted) return;
+        void Run()
+        {
+            if (ReferenceEquals(Volatile.Read(ref _session), session) && !dispatcher.HasShutdownStarted)
+                session.Refresh();
+        }
+        if (dispatcher.CheckAccess()) Run();
+        else dispatcher.BeginInvoke(Run);
+    }
+
+    /// <summary>Close the open topic detail window (for example, when content lock is engaged).</summary>
+    public static void CloseIfOpen()
+    {
+        if (Volatile.Read(ref _session) is not { } session) return;
+        var dispatcher = session.Window.Dispatcher;
+        if (dispatcher.HasShutdownStarted) return;
+        void Run()
+        {
+            if (ReferenceEquals(Volatile.Read(ref _session), session) && !dispatcher.HasShutdownStarted)
+                session.Window.Close();
+        }
+        if (dispatcher.CheckAccess()) Run();
+        else dispatcher.BeginInvoke(Run);
+    }
+
+    internal static bool IsRowCompleted(TimelineKind kind, bool done) =>
+        done && kind is TimelineKind.Todo or TimelineKind.Event;
+
+    internal static string KindMarker(TimelineKind kind, bool done) => kind switch
+    {
+        TimelineKind.Journal => "📝",
+        TimelineKind.Event => done ? "📅 ✓" : "📅",
+        TimelineKind.Todo => done ? "✓" : "☐",
+        _ => "☐",
+    };
+
+    internal static string KindTooltip(TimelineKind kind, bool done) => kind switch
+    {
+        TimelineKind.Journal => "일지",
+        TimelineKind.Event => done ? "완료된 일정" : "일정",
+        TimelineKind.Todo => done ? "완료된 할 일" : "할 일",
+        _ => "할 일",
+    };
+
+    internal static string MarkdownPrefix(TimelineKind kind, bool done) => kind switch
+    {
+        TimelineKind.Journal => "- 📝",
+        TimelineKind.Event => done ? "- [x] 📅" : "- 📅",
+        TimelineKind.Todo => done ? "- [x]" : "- [ ]",
+        _ => "- [ ]",
+    };
+
+    private static string TagLabel(Tag t) => (string.IsNullOrEmpty(t.Icon) ? "" : t.Icon + " ") + "#" + t.Name;
 
     public static void Show(
         TagRepository tags,
@@ -126,7 +197,7 @@ internal static class TagDetailWindow
         string? initialTagId = null,
         Func<DateOnly, bool>? isDayOff = null)
     {
-        if (_open is not null) { _open.Close(); }
+        if (Volatile.Read(ref _session) is { } prev) { prev.Window.Close(); }
         var allTags = tags.List(includeArchived: true).ToList();
         if (allTags.Count == 0)
         {
@@ -142,11 +213,19 @@ internal static class TagDetailWindow
         win.ResizeMode = ResizeMode.CanResize;
         win.MinWidth = 640;
         win.MinHeight = 520;
-        _open = win;
-        win.Closed += (_, _) => _open = null;
+        bool closed = false;
+        bool syncingTags = false;
+        bool suppressActivatedRefresh = false;
+        if (DevOffscreen)
+        {
+            win.WindowStartupLocation = WindowStartupLocation.Manual;
+            win.Left = -20000;
+            win.Top = -20000;
+            win.ShowActivated = false;
+        }
 
         var tagBox = new ComboBox { Width = 180 };
-        foreach (var t in allTags) tagBox.Items.Add((string.IsNullOrEmpty(t.Icon) ? "" : t.Icon + " ") + "#" + t.Name);
+        foreach (var t in allTags) tagBox.Items.Add(TagLabel(t));
         int startIdx = initialTagId is not null ? allTags.FindIndex(t => t.Id == initialTagId) : 0;
         tagBox.SelectedIndex = startIdx >= 0 ? startIdx : 0;
 
@@ -163,18 +242,54 @@ internal static class TagDetailWindow
         var valBox = new TextBox { Width = 72, Padding = new Thickness(6, 5, 6, 5), ToolTip = "수치" };
         var unitLbl = new TextBlock { VerticalAlignment = VerticalAlignment.Center, Foreground = ModernUi.MutedBrush, FontSize = 12, Margin = new Thickness(4, 0, 6, 0) };
 
-        Tag CurrentTag() => allTags[Math.Clamp(tagBox.SelectedIndex, 0, allTags.Count - 1)];
-
-        List<(DateOnly Day, string Kind, string Text, bool Done, int? Rating, double? Val)> GatherTimeline(Tag tag)
+        bool SyncTags()
         {
-            var list = new List<(DateOnly, string, string, bool, int?, double?)>();
+            string? selectedId = tagBox.SelectedIndex >= 0 && tagBox.SelectedIndex < allTags.Count
+                ? allTags[tagBox.SelectedIndex].Id
+                : initialTagId;
+            var fresh = tags.List(includeArchived: true).ToList();
+            if (fresh.Count == 0)
+            {
+                allTags = fresh;
+                return false;
+            }
+
+            bool labelsChanged = fresh.Count != allTags.Count
+                || !fresh.Select(t => (t.Id, Label: TagLabel(t))).SequenceEqual(allTags.Select(t => (t.Id, Label: TagLabel(t))));
+            allTags = fresh;
+            if (labelsChanged)
+            {
+                syncingTags = true;
+                try
+                {
+                    tagBox.Items.Clear();
+                    foreach (var t in allTags) tagBox.Items.Add(TagLabel(t));
+                    int idx = selectedId is not null ? allTags.FindIndex(t => t.Id == selectedId) : 0;
+                    tagBox.SelectedIndex = idx >= 0 ? idx : 0;
+                }
+                finally { syncingTags = false; }
+            }
+            return true;
+        }
+
+        Tag? CurrentTag()
+        {
+            if (allTags.Count == 0) return null;
+            var selected = allTags[Math.Clamp(tagBox.SelectedIndex, 0, allTags.Count - 1)];
+            var fresh = tags.Get(selected.Id);
+            return fresh is { Deleted: false } ? fresh : null;
+        }
+
+        List<(DateOnly Day, TimelineKind Kind, string Text, bool Done, int? Rating, double? Val)> GatherTimeline(Tag tag)
+        {
+            var list = new List<(DateOnly, TimelineKind, string, bool, int?, double?)>();
             var itemIds = tags.GetEntityIdsByTag(EntityNames.Item, tag.Id);
             if (itemIds.Count > 0)
             {
                 foreach (var it in items.GetMany(itemIds).Values.Where(i => !i.Deleted))
                 {
                     if (!CountdownCalc.TryParseDate(it.Day, out var d)) continue;
-                    list.Add((d, it.IsJournal ? "일지" : "할 일", it.Content, it.Done, it.Rating, it.MetricValue));
+                    list.Add((d, it.IsJournal ? TimelineKind.Journal : TimelineKind.Todo, it.Content, it.Done, it.Rating, it.MetricValue));
                 }
             }
             var evIds = tags.GetEntityIdsByTag(EntityNames.Event, tag.Id);
@@ -186,7 +301,7 @@ internal static class TagDetailWindow
                 foreach (var o in occs)
                 {
                     string tPrefix = o.StartTime is { } t ? $"{t:HH:mm} " : "";
-                    list.Add((o.Date, "일정", tPrefix + o.Event.Title, o.Event.Done, null, null));
+                    list.Add((o.Date, TimelineKind.Event, tPrefix + o.Event.Title, o.Event.Done, null, null));
                 }
             }
             return list.OrderByDescending(x => x.Item1).ToList();
@@ -194,7 +309,12 @@ internal static class TagDetailWindow
 
         void Refresh()
         {
-            var tag = CurrentTag();
+            if (closed) return;
+            if (!SyncTags() || CurrentTag() is not { } tag)
+            {
+                win.Close();
+                return;
+            }
             unitLbl.Text = tag.Journal?.Unit ?? "";
             valBox.Visibility = string.IsNullOrWhiteSpace(tag.Journal?.Unit) ? Visibility.Collapsed : Visibility.Visible;
 
@@ -212,7 +332,7 @@ internal static class TagDetailWindow
             var dayHeat = new Dictionary<DateOnly, DayHeat>();
             foreach (var g in all.Where(x => x.Day >= yearRange.From && x.Day <= yearRange.To).GroupBy(x => x.Day))
             {
-                int ev = g.Count(x => x.Kind == "일정"), td = g.Count(x => x.Kind == "할 일" && x.Done), tt = g.Count(x => x.Kind == "할 일"), j = g.Count(x => x.Kind == "일지");
+                int ev = g.Count(x => x.Kind == TimelineKind.Event), td = g.Count(x => x.Kind == TimelineKind.Todo && x.Done), tt = g.Count(x => x.Kind == TimelineKind.Todo), j = g.Count(x => x.Kind == TimelineKind.Journal);
                 int sc = ev * 2 + td + j * 2;
                 int lvl = sc == 0 ? 0 : sc <= 1 ? 1 : sc <= 3 ? 2 : sc <= 5 ? 3 : 4;
                 dayHeat[g.Key] = new DayHeat(g.Key, ev, 0, tt, td, j, lvl);
@@ -231,7 +351,7 @@ internal static class TagDetailWindow
                 statsStrip.Children.Add(p);
             }
             Pill($"전체 {all.Count}건");
-            Pill($"일지 {all.Count(x => x.Kind == "일지")}건");
+            Pill($"일지 {all.Count(x => x.Kind == TimelineKind.Journal)}건");
             Pill($"연속 {curStreak}일 (최장 {longStreak}일)");
             if (ratings.Count > 0) Pill($"평균 ★{ratings.Average():0.0}");
             if (vals.Count > 0) Pill($"누적 {vals.Sum():0.#}{tag.Journal?.Unit ?? ""}");
@@ -239,9 +359,9 @@ internal static class TagDetailWindow
 
             var shown = all.Where(x => mode switch
             {
-                FilterMode.Journal => x.Kind == "일지",
-                FilterMode.Todo => x.Kind == "할 일",
-                FilterMode.Event => x.Kind == "일정",
+                FilterMode.Journal => x.Kind == TimelineKind.Journal,
+                FilterMode.Todo => x.Kind == TimelineKind.Todo,
+                FilterMode.Event => x.Kind == TimelineKind.Event,
                 _ => true,
             }).Take(200).ToList();
 
@@ -255,7 +375,7 @@ internal static class TagDetailWindow
             {
                 var g = new Grid { Margin = new Thickness(0, 4, 0, 4) };
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(94) });
-                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(48) });
+                g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
                 g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
@@ -268,19 +388,23 @@ internal static class TagDetailWindow
                 dBtn.MouseLeftButtonUp += (_, _) => goTo(capDay);
                 g.Children.Add(dBtn);
 
+                bool isDone = IsRowCompleted(row.Kind, row.Done);
+
                 var kindTxt = new TextBlock
                 {
-                    Text = row.Kind == "일지" ? "📝" : row.Kind == "일정" ? "📅" : (row.Done ? "✓" : "☐"),
-                    FontSize = 12.5, Foreground = row.Kind == "일지" ? ModernUi.AccentBrush : ModernUi.MutedBrush,
+                    Text = KindMarker(row.Kind, row.Done),
+                    FontSize = 12.5, Foreground = row.Kind == TimelineKind.Journal ? ModernUi.AccentBrush : ModernUi.MutedBrush,
                     VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 6, 0),
+                    ToolTip = KindTooltip(row.Kind, row.Done),
                 };
                 Grid.SetColumn(kindTxt, 1);
                 g.Children.Add(kindTxt);
 
                 var bodyTxt = new TextBlock
                 {
-                    Text = row.Text, FontSize = 13, Foreground = row.Done && row.Kind == "할 일" ? ModernUi.MutedBrush : ModernUi.InkBrush,
-                    TextWrapping = TextWrapping.Wrap, TextDecorations = row.Done && row.Kind == "할 일" ? TextDecorations.Strikethrough : null,
+                    Text = row.Text, FontSize = 13, Foreground = isDone ? ModernUi.MutedBrush : ModernUi.InkBrush,
+                    TextWrapping = TextWrapping.Wrap, TextDecorations = isDone ? TextDecorations.Strikethrough : null,
                 };
                 Grid.SetColumn(bodyTxt, 2);
                 g.Children.Add(bodyTxt);
@@ -307,7 +431,7 @@ internal static class TagDetailWindow
         {
             string txt = quickBox.Text.Trim();
             if (txt.Length == 0) return;
-            var tag = CurrentTag();
+            if (!SyncTags() || CurrentTag() is not { } tag) { win.Close(); return; }
             var todayKey = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             int? rt = ratingBox.SelectedIndex > 0 ? ratingBox.SelectedIndex : null;
             double? mv = double.TryParse(valBox.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double v) && double.IsFinite(v) ? v : null;
@@ -323,11 +447,15 @@ internal static class TagDetailWindow
 
         void ExportMarkdown()
         {
-            var tag = CurrentTag();
+            if (!SyncTags() || CurrentTag() is not { } tag) { win.Close(); return; }
             var entries = GatherTimeline(tag);
             string safeName = string.Concat(tag.Name.Select(ch => Path.GetInvalidFileNameChars().Contains(ch) ? '_' : ch));
             var dlg = new Microsoft.Win32.SaveFileDialog { Filter = "Markdown 파일|*.md", FileName = $"M-DeskCal-{safeName}-일지.md" };
-            if (dlg.ShowDialog(win) != true) return;
+            bool? saved;
+            suppressActivatedRefresh = true;
+            try { saved = dlg.ShowDialog(win); }
+            finally { suppressActivatedRefresh = false; }
+            if (saved != true) return;
             string[] dow = ["일", "월", "화", "수", "목", "금", "토"];
             var sb = new StringBuilder();
             sb.AppendLine($"# #{tag.Name} 기록 모음");
@@ -340,7 +468,7 @@ internal static class TagDetailWindow
                     string meta = "";
                     if (e.Rating is >= 1 and <= 5) meta += $" ★{e.Rating}";
                     if (e.Val is { } v) meta += $" ({v:0.#}{tag.Journal?.Unit ?? ""})";
-                    string prefix = e.Kind == "일지" ? "- 📝" : e.Kind == "일정" ? "- 📅" : (e.Done ? "- [x]" : "- [ ]");
+                    string prefix = MarkdownPrefix(e.Kind, e.Done);
                     sb.AppendLine($"{prefix} {e.Text}{meta}");
                 }
                 sb.AppendLine();
@@ -365,7 +493,7 @@ internal static class TagDetailWindow
             leftTop.Children.Add(b);
         }
         topBar.Children.Add(leftTop);
-        tagBox.SelectionChanged += (_, _) => Refresh();
+        tagBox.SelectionChanged += (_, _) => { if (!syncingTags) Refresh(); };
 
         // Quick journal entry bar
         var qGrid = new Grid();
@@ -391,8 +519,31 @@ internal static class TagDetailWindow
         win.Content = ModernUi.PageShell(header, footer, new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         win.PreviewKeyDown += (_, e) => { if (e.Key == Key.Escape) win.Close(); };
 
+        var session = new OpenSession(
+            win,
+            Refresh,
+            () => timelinePanel.Children
+                .OfType<Border>()
+                .Select(b => b.Child)
+                .OfType<Grid>()
+                .Where(g => g.Children.Count >= 3)
+                .Select(g =>
+                {
+                    var k = (g.Children[1] as TextBlock)?.Text ?? "";
+                    var body = g.Children[2] as TextBlock;
+                    return (k, body?.Text ?? "", body?.TextDecorations is { Count: > 0 });
+                })
+                .ToList());
+        Volatile.Write(ref _session, session);
+        win.Closed += (_, _) =>
+        {
+            closed = true;
+            Interlocked.CompareExchange(ref _session, null, session);
+        };
         Refresh();
+        if (closed) return;
         win.Show();
-        win.Activate();
+        if (!DevOffscreen) win.Activate();
+        win.Activated += (_, _) => { if (!suppressActivatedRefresh) Refresh(); };
     }
 }

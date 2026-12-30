@@ -108,6 +108,7 @@ internal static class DevHarness
             ExchangeChecks(exchange, dir, report);
             Milestone9Checks(board, items, events, days, notes, history, timetable, settings, exchange, dir, report);
             CellChecks(board, items, series, events, days, tags, today, dir, report);
+            if (tags is not null) TagDetailSelfTests(tags, items, series, events, today, dir, report);
         }
 
         File.WriteAllText(Path.Combine(dir, "selftest.txt"), report.ToString());
@@ -873,6 +874,69 @@ internal static class DevHarness
         series.DeleteAll(multi.Id);
         foreach (var e in events.GetAllActive().Where(e => e.Title == "드래그 반복 일정")) series.DeleteAll(e.Id);
         items.SoftDelete(item.Id);
+    }
+
+    private static void TagDetailSelfTests(
+        TagRepository tags, ItemRepository items, EventSeriesService series, EventRepository events,
+        DateOnly today, string dir, StringBuilder report)
+    {
+        var tag = tags.GetOrCreate("DEV검증");
+        string d0 = today.ToString("yyyy-MM-dd");
+
+        var doneTodo = items.Add(d0, "완료된 할 일");
+        items.SetDone(doneTodo.Id, true);
+        tags.SetEntityTags(EntityNames.Item, doneTodo.Id, [tag.Id]);
+
+        var openTodo = items.Add(d0, "진행중 할 일");
+        tags.SetEntityTags(EntityNames.Item, openTodo.Id, [tag.Id]);
+
+        var doneEv = series.Create(new EventDraft("완료된 일정", "", today, null, null, null, RecurrenceRule.None, null, [], Done: true, TagIds: [tag.Id]));
+        var openEv = series.Create(new EventDraft("진행중 일정", "", today.AddDays(-1), null, null, null, RecurrenceRule.None, null, [], Done: false, TagIds: [tag.Id]));
+
+        bool prevOff = TagDetailWindow.DevOffscreen;
+        TagDetailWindow.DevOffscreen = true;
+        try
+        {
+            TagDetailWindow.Show(tags, items, events, _ => { }, () => { }, tag.Id);
+            var rowsBefore = TagDetailWindow.DevTimelineRows();
+            bool okDoneEvent = rowsBefore.Any(r => r.Text == "완료된 일정" && r.KindMark == "📅 ✓" && r.Struck);
+            bool okOpenEvent = rowsBefore.Any(r => r.Text == "진행중 일정" && r.KindMark == "📅" && !r.Struck);
+            bool okDoneTodo = rowsBefore.Any(r => r.Text == "완료된 할 일" && r.KindMark == "✓" && r.Struck);
+            bool okOpenTodo = rowsBefore.Any(r => r.Text == "진행중 할 일" && r.KindMark == "☐" && !r.Struck);
+            report.AppendLine($"{(okDoneEvent && okOpenEvent && okDoneTodo && okOpenTodo ? "PASS" : "FAIL")}: tag detail renders completed event & todo marks/strikethrough");
+
+            // Render snapshot showing both completed & open events/todos
+            if (TagDetailWindow.DevOpenWindow is { } win)
+            {
+                win.UpdateLayout();
+                var el = (FrameworkElement)win.Content;
+                RenderToPng(el, Path.Combine(dir, "tag-detail.png"), Math.Max(700, el.ActualWidth), Math.Max(560, el.ActualHeight), ModernUi.BgBrush.Color);
+            }
+
+            // Toggle open event & open todo while window stays open, then verify live RefreshIfOpen()
+            events.SetDone(openEv.Id, true);
+            items.SetDone(openTodo.Id, true);
+            TagDetailWindow.RefreshIfOpen();
+            var rowsAfter = TagDetailWindow.DevTimelineRows();
+            bool okLiveEvent = rowsAfter.Any(r => r.Text == "진행중 일정" && r.KindMark == "📅 ✓" && r.Struck);
+            bool okLiveTodo = rowsAfter.Any(r => r.Text == "진행중 할 일" && r.KindMark == "✓" && r.Struck);
+            bool okMd = TagDetailWindow.MarkdownPrefix(TagDetailWindow.TimelineKind.Event, true) == "- [x] 📅"
+                     && TagDetailWindow.MarkdownPrefix(TagDetailWindow.TimelineKind.Event, false) == "- 📅"
+                     && TagDetailWindow.MarkdownPrefix(TagDetailWindow.TimelineKind.Todo, true) == "- [x]"
+                     && TagDetailWindow.MarkdownPrefix(TagDetailWindow.TimelineKind.Todo, false) == "- [ ]"
+                     && TagDetailWindow.MarkdownPrefix(TagDetailWindow.TimelineKind.Journal, false) == "- 📝";
+            report.AppendLine($"{(okLiveEvent && okLiveTodo && okMd ? "PASS" : "FAIL")}: tag detail live RefreshIfOpen and markdown prefixes");
+        }
+        finally
+        {
+            TagDetailWindow.DevOpenWindow?.Close();
+            TagDetailWindow.DevOffscreen = prevOff;
+            series.DeleteAll(doneEv.Id);
+            series.DeleteAll(openEv.Id);
+            items.SoftDelete(doneTodo.Id);
+            items.SoftDelete(openTodo.Id);
+            tags.SoftDelete(tag.Id);
+        }
     }
 
     private static string RecurrenceExpanderDow(DateOnly d) => new[] { "SU", "MO", "TU", "WE", "TH", "FR", "SA" }[(int)d.DayOfWeek];

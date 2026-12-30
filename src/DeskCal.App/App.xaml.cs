@@ -233,6 +233,7 @@ public partial class App : System.Windows.Application
             _board.Notes.OpenRequested += id => OpenNotes(id);
             _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
             _board.CountdownsChanged += CountdownsChanged;
+            _board.DataChanged += TagDetailWindow.RefreshIfOpen;
             _board.ApplySettings(_boardStore.Load());
             _board.EnsureUnlocked = EnsureUnlocked;
             _board.GearClicked += ShowQuickMenu;
@@ -420,7 +421,10 @@ public partial class App : System.Windows.Application
         _board!.SetContentHidden(locked);
         _lock!.Hidden = locked;
         if (locked)
+        {
             foreach (var w in Windows.OfType<Window>().Where(w => w is SearchWindow or NotesWindow or TimetableWindow or CountdownWindow).ToList()) w.Close();
+            TagDetailWindow.CloseIfOpen();
+        }
         else
             ScheduleImmediateSync();
         UpdateCards();
@@ -452,6 +456,7 @@ public partial class App : System.Windows.Application
         UpdateCards();
         _reminderService?.Reschedule();
         NotesWindow.RefreshIfOpen();
+        TagDetailWindow.RefreshIfOpen();
     }
 
     private void CountdownsChanged() { UpdateCards(); _board?.Refresh(); }
@@ -539,6 +544,7 @@ public partial class App : System.Windows.Application
             foreach (var (ent, eid, tid) in picked)
                 _tagRepo!.SetEntityTags(ent, eid, [tid]);
             _board?.Refresh();
+            TagDetailWindow.RefreshIfOpen();
         });
 
     private void OpenTagDetail(string? tagId = null)
@@ -1275,7 +1281,7 @@ public partial class App : System.Windows.Application
                              () => OpenFolder(_gitSync!.WorkDir),
                              cb => { _gitSync!.StateChanged += cb; return () => _gitSync.StateChanged -= cb; }),
         Tags: _tagRepo,
-        OnTagsChanged: () => _board?.Refresh(),
+        OnTagsChanged: () => { _board?.Refresh(); TagDetailWindow.RefreshIfOpen(); },
         OpenTagDetail: OpenTagDetail);
 
     private static void OpenFolder(string dir)

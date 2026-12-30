@@ -51,6 +51,7 @@ public partial class MainWindow : Window
 
     /// <summary>Raised when reminders were added, changed or removed, so the scheduler can re-arm its timer.</summary>
     internal event Action? RemindersChanged;
+    internal event Action? DataChanged;
 
     internal static readonly (string Name, string? Hex)[] Palette =
     [
@@ -1243,6 +1244,12 @@ public partial class MainWindow : Window
         return items[lineNo];
     }
 
+    private void RenderAfterChange(bool followDayChange = true)
+    {
+        Render(followDayChange);
+        DataChanged?.Invoke();
+    }
+
     /// <summary>After an option changed an item: refresh its cached copy and line, redraw the board behind the editor, give the focus back.</summary>
     private void AfterOption(string itemId, bool remindersChanged = false)
     {
@@ -1252,7 +1259,7 @@ public partial class MainWindow : Window
             var lines = Lines();
             if (i >= 0 && i < lines.Count && lines.Count == _editorItems.Count) { _editorItems[i] = fresh; StyleLine(lines[i], fresh); }
         }
-        Render();
+        RenderAfterChange();
         UpdateToolbar();
         if (remindersChanged) RemindersChanged?.Invoke();
         EditorBox.Focus();
@@ -1301,7 +1308,7 @@ public partial class MainWindow : Window
                 if (!it.IsJournal && !it.Done && updated.Count > 0 && _tags.Get(updated[0])?.Journal?.DefaultJournal == true)
                     _items?.SetKind(it.Id, ItemKind.Journal);
                 if (_editingDay is { } d && _items is not null) LoadEditor(_items.GetByDay(DayKey(d)));
-                Render();
+                RenderAfterChange();
                 UpdateToolbar();
             },
             () => { _busy--; Dispatcher.BeginInvoke(() => { Activate(); EditorBox.Focus(); }); });
@@ -1434,7 +1441,7 @@ public partial class MainWindow : Window
         _editingDay = null;
         EditorLayer.Visibility = Visibility.Collapsed;
         SaveEditorLines(day, lines);
-        Render();
+        RenderAfterChange();
         ReturnFocus(day);
         SendBack();
     }
@@ -2346,7 +2353,7 @@ public partial class MainWindow : Window
         win.ShowDialog();
         if (win.Changed)
         {
-            Render();
+            RenderAfterChange();
             RemindersChanged?.Invoke();
             if (win.CountdownChanged) CountdownsChanged?.Invoke();
         }
@@ -2358,7 +2365,7 @@ public partial class MainWindow : Window
         if (_events is null) return;
         bool nowDone = !occ.Event.Done;
         if (_events.SetDone(occ.Event.Id, nowDone) && nowDone && _settings.CompleteSound) Sounds.PlayComplete();
-        Render();
+        RenderAfterChange();
     }
 
     private void DeleteEvent(EventOccurrence occ)
@@ -2382,7 +2389,7 @@ public partial class MainWindow : Window
                     MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) { SendBack(); return; }
             _series.DeleteAll(occ.Event.Id);
         }
-        Render();
+        RenderAfterChange();
         RemindersChanged?.Invoke();
         if (hadCountdown) CountdownsChanged?.Invoke();
         SendBack();
@@ -2528,7 +2535,7 @@ public partial class MainWindow : Window
     /// <summary>A double-click whose first half ticked a to-do off: put it back, the user meant to open something.</summary>
     private void UndoFirstClick()
     {
-        if (_firstClick is { } f && Environment.TickCount64 - f.At <= System.Windows.Forms.SystemInformation.DoubleClickTime && _items?.SetDone(f.ItemId, f.WasDone) == true) Render();
+        if (_firstClick is { } f && Environment.TickCount64 - f.At <= System.Windows.Forms.SystemInformation.DoubleClickTime && _items?.SetDone(f.ItemId, f.WasDone) == true) RenderAfterChange();
         _firstClick = null;
     }
 
@@ -2537,7 +2544,7 @@ public partial class MainWindow : Window
         if (_items is null || item.IsJournal) return;
         bool nowDone = !item.Done;
         if (_items.SetDone(item.Id, nowDone) && nowDone && _settings.CompleteSound) Sounds.PlayComplete();
-        Render();
+        RenderAfterChange();
         if (nowDone) MaybePromptCompleteJournal(item.Day, item.Content, _itemTags.GetValueOrDefault(item.Id), null);
     }
 
@@ -2548,7 +2555,7 @@ public partial class MainWindow : Window
         if (res is { } meta)
         {
             _items.SetJournalMeta(item.Id, meta.Rating, meta.Value);
-            Render();
+            RenderAfterChange();
         }
         SendBack();
     }
@@ -2563,7 +2570,7 @@ public partial class MainWindow : Window
         {
             var j = _items.AddJournal(day, r.Content, r.Rating, r.Value, sourceEventId);
             _tags.SetEntityTags(EntityNames.Item, j.Id, [primary.Id]);
-            Render();
+            RenderAfterChange();
         }
         SendBack();
     }
@@ -2828,7 +2835,7 @@ public partial class MainWindow : Window
         bool hadReminder = _itemsWithReminder.Contains(item.Id);
         if (_items.Move(item.Id, DayKey(targetDate)))
         {
-            Render(followDayChange: false);
+            RenderAfterChange(followDayChange: false);
             if (hadReminder) RemindersChanged?.Invoke();
             if (hadCountdown) CountdownsChanged?.Invoke();
             return true;
@@ -2861,7 +2868,7 @@ public partial class MainWindow : Window
 
         if (res.Changed)
         {
-            Render(followDayChange: false);
+            RenderAfterChange(followDayChange: false);
             RemindersChanged?.Invoke();
             if (res.CountdownChanged) CountdownsChanged?.Invoke();
         }
@@ -2888,7 +2895,7 @@ public partial class MainWindow : Window
         if (!item.IsJournal)
             menu.Items.Add(ModernUi.MenuEntry(item.Done ? "완료 해제" : "완료로 표시", item.Done ? ModernUi.Icons.Undo : ModernUi.Icons.Check, () => ToggleDone(item)));
         menu.Items.Add(ModernUi.MenuEntry("편집…", ModernUi.Icons.Edit, () => OpenEditor(date)));
-        menu.Items.Add(ModernUi.MenuEntry(item.IsJournal ? "할 일로 전환" : "일지(기록)로 전환", ModernUi.Icons.FileText, () => { _items?.SetKind(item.Id, item.IsJournal ? ItemKind.Todo : ItemKind.Journal); Render(); }));
+        menu.Items.Add(ModernUi.MenuEntry(item.IsJournal ? "할 일로 전환" : "일지(기록)로 전환", ModernUi.Icons.FileText, () => { _items?.SetKind(item.Id, item.IsJournal ? ItemKind.Todo : ItemKind.Journal); RenderAfterChange(); }));
         if (item.IsJournal)
         {
             var pt = _itemTags.TryGetValue(item.Id, out var tl) && tl.Count > 0 ? tl[0] : null;
@@ -2903,7 +2910,7 @@ public partial class MainWindow : Window
         menu.Items.Add(ColorMenu("글자색", ModernUi.Icons.Type, hex => _items?.SetTextColor(item.Id, hex)));
         menu.Items.Add(ColorMenu("배경색", ModernUi.Icons.Droplet, hex => _items?.SetColor(item.Id, hex)));
         menu.Items.Add(ModernUi.MenuDivider());
-        menu.Items.Add(ModernUi.MenuEntry("삭제", ModernUi.Icons.Trash, () => { _items?.SoftDelete(item.Id); Render(); }, isDanger: true));
+        menu.Items.Add(ModernUi.MenuEntry("삭제", ModernUi.Icons.Trash, () => { _items?.SoftDelete(item.Id); RenderAfterChange(); }, isDanger: true));
         return menu;
     }
 
@@ -2912,7 +2919,7 @@ public partial class MainWindow : Window
         if (_items is null || _history is null || _editMode || !Guard()) return;
         CloseChatPromptBox();
         if (_editingDay is not null) CommitEditor();
-        if (HistoryWindow.Show(this, _items, _history, item)) Render();
+        if (HistoryWindow.Show(this, _items, _history, item)) RenderAfterChange();
         SendBack();
     }
 
