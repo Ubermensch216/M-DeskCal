@@ -21,8 +21,8 @@ COPY = {
     "mode-fixed.png": "1-FixedMonth.png",
     "mode-floating.png": "0-FloatingMonth.png",
     "mode-full.png": "2-FullMonth.png",
-    "mode-line.png": "3-SingleLine.png",
-    "mode-line-floating.png": "4-SingleLineFloating.png",
+    "mode-week-today.png": "6-FloatingWeek.png",
+    "mode-week.png": "5-FixedWeek.png",
     "gear-menu.png": "doc-gear-menu.png",
     "tray-menu.png": "doc-tray-menu.png",
     "edit-mode.png": "doc-edit-mode.png",
@@ -48,6 +48,7 @@ COPY = {
     "quick-input.png": "doc-quick-input.png",
     "calendar-chat.png": "doc-calendar-chat.png",
     "briefing.png": "doc-briefing.png",
+    "dashboard.png": "dashboard-overview.png",
     "rollover.png": "doc-rollover.png",
 }
 for dst, name in COPY.items():

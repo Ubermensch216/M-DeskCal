@@ -31,6 +31,7 @@ Get-ChildItem (Join-Path $stage "app") -Filter *.pdb | Remove-Item -Force   # �
 
 Copy-Item (Join-Path $root "tools\installer\*") $stage -Force
 Copy-Item (Join-Path $root "docs\USER_GUIDE.md") (Join-Path $stage "사용자 가이드.md") -Force
+Copy-Item (Join-Path $root "docs\images") (Join-Path $stage "images") -Recurse -Force   # 가이드가 images/ 로 참조하는 그림
 Copy-Item (Join-Path $root "docs\RELEASE_NOTES.md") (Join-Path $stage "릴리스 노트.md") -Force
 
 $zip = Join-Path $root "$Out\$name.zip"
