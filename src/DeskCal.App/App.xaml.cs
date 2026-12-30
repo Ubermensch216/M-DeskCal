@@ -233,7 +233,7 @@ public partial class App : System.Windows.Application
             _board.Notes.OpenRequested += id => OpenNotes(id);
             _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
             _board.CountdownsChanged += CountdownsChanged;
-            _board.DataChanged += TagDetailWindow.RefreshIfOpen;
+            _board.DataChanged += () => { TagDetailWindow.RefreshIfOpen(); BriefingWindow.RefreshDashboardIfOpen(); };
             _board.ApplySettings(_boardStore.Load());
             _board.EnsureUnlocked = EnsureUnlocked;
             _board.GearClicked += ShowQuickMenu;
@@ -296,7 +296,7 @@ public partial class App : System.Windows.Application
         {
             // Dev aid: render the UI offscreen and run editor self-tests, then exit.
             var dir = e.Args.First(a => a.StartsWith("--snapshot="))["--snapshot=".Length..];
-            DevHarness.Run(_board, items, series, events, reminders, _days, dir, e.Args.Contains("--seed"), _countdowns!, _searchService!, history, _exchange!, _noteRepo!, _timetableRepo!, settings, _tagRepo);
+            DevHarness.Run(_board, items, series, events, reminders, _days, dir, e.Args.Contains("--seed"), _countdowns!, _searchService!, history, _exchange!, _noteRepo!, _timetableRepo!, settings, _tagRepo, db);
             if (e.Args.Contains("--docshots")) DocShots(dir);
             Shutdown();
             return;
@@ -424,6 +424,7 @@ public partial class App : System.Windows.Application
         {
             foreach (var w in Windows.OfType<Window>().Where(w => w is SearchWindow or NotesWindow or TimetableWindow or CountdownWindow).ToList()) w.Close();
             TagDetailWindow.CloseIfOpen();
+            BriefingWindow.CloseIfOpen();
         }
         else
             ScheduleImmediateSync();
@@ -457,6 +458,7 @@ public partial class App : System.Windows.Application
         _reminderService?.Reschedule();
         NotesWindow.RefreshIfOpen();
         TagDetailWindow.RefreshIfOpen();
+        BriefingWindow.RefreshDashboardIfOpen();
     }
 
     private void CountdownsChanged() { UpdateCards(); _board?.Refresh(); }
@@ -545,16 +547,18 @@ public partial class App : System.Windows.Application
                 _tagRepo!.SetEntityTags(ent, eid, [tid]);
             _board?.Refresh();
             TagDetailWindow.RefreshIfOpen();
-        });
+            BriefingWindow.RefreshDashboardIfOpen();
+        },
+        Tags: _tagRepo,
+        Items: _itemRepo,
+        Events: _eventRepo,
+        IsDayOff: d => _days.Holidays.IsDayOff(d),
+        OnDataChanged: () => { _board?.Refresh(); TagDetailWindow.RefreshIfOpen(); });
 
     private void OpenTagDetail(string? tagId = null)
     {
-        if (!EnsureUnlocked() || _tagRepo is null || _itemRepo is null || _eventRepo is null) return;
-        TagDetailWindow.Show(_tagRepo, _itemRepo, _eventRepo,
-            day => { _board!.GoToAndHighlight(day); _board.BringToFront(); RememberVisibility(); },
-            () => _board?.Refresh(),
-            tagId,
-            d => _days.Holidays.IsDayOff(d));
+        if (!EnsureUnlocked()) return;
+        OpenBriefing(tab: BriefingTab.Period, initialTagId: tagId, openTimeline: true);
     }
 
     /// <summary>Unfinished to-dos of past days: move them to today, or spread them over the next working days.</summary>
@@ -570,11 +574,11 @@ public partial class App : System.Windows.Application
     /// <summary>Weekend or public holiday: what "working day" planning (rollover, review plan) steers around.</summary>
     private bool IsNonWorkingDay(DateOnly d) => d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || _days.Holidays.IsDayOff(d);
 
-    private void OpenBriefing(bool auto = false, BriefingTab tab = BriefingTab.Today)
+    private void OpenBriefing(bool auto = false, BriefingTab tab = BriefingTab.Today, string? initialTagId = null, bool openTimeline = false)
     {
         if (auto ? _board!.ContentHidden : !EnsureUnlocked()) return;
         var ai = _aiStore!.Load();
-        BriefingWindow.Show(MakeBriefingHost(), auto, polishAutomatically: auto && tab == BriefingTab.Today && _briefStore!.Load().UseLlm && ai.Enabled && ai.Model.Length > 0, initialTab: tab);
+        BriefingWindow.Show(MakeBriefingHost(), auto, polishAutomatically: auto && tab == BriefingTab.Today && _briefStore!.Load().UseLlm && ai.Enabled && ai.Model.Length > 0, initialTab: tab, initialTagId: initialTagId, openTimeline: openTimeline);
     }
 
     /// <summary>Once a minute: show the morning briefing when it is due, and keep the meaning-search index up to date (every ten minutes).</summary>
@@ -1281,7 +1285,7 @@ public partial class App : System.Windows.Application
                              () => OpenFolder(_gitSync!.WorkDir),
                              cb => { _gitSync!.StateChanged += cb; return () => _gitSync.StateChanged -= cb; }),
         Tags: _tagRepo,
-        OnTagsChanged: () => { _board?.Refresh(); TagDetailWindow.RefreshIfOpen(); },
+        OnTagsChanged: () => { _board?.Refresh(); TagDetailWindow.RefreshIfOpen(); BriefingWindow.RefreshDashboardIfOpen(); },
         OpenTagDetail: OpenTagDetail);
 
     private static void OpenFolder(string dir)
@@ -1338,13 +1342,16 @@ public partial class App : System.Windows.Application
         WpfMenuItem Entry(string header, string? icon, Action click, bool? check = null, bool danger = false) =>
             ModernUi.MenuEntry(header, icon, click, check, danger);
 
-        // Group 1: 일정 · 도구
-        menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupTools, "일정 · 도구", topDivider: false));
+        // Group 1: 일정
+        menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupTools, "일정", topDivider: false));
         menu.Items.Add(Entry("새 일정 (오늘)", ModernUi.Icons.CalendarPlus, () => OnHotkey(HotkeyAction.NewEvent)));
         menu.Items.Add(Entry("캘린더 채팅", ModernUi.Icons.Sparkles, () => OpenCalendarChat()));
         menu.Items.Add(Entry("미완료 정리", ModernUi.Icons.Rollover, OpenRollover));
         menu.Items.Add(Entry("오늘 브리핑", ModernUi.Icons.Briefing, () => OpenBriefing(tab: BriefingTab.Today)));
-        menu.Items.Add(Entry("기간 리포트", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
+
+        // Group 2: 도구
+        menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.Layers, "도구"));
+        menu.Items.Add(Entry("대시보드", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
         menu.Items.Add(Entry("메모", ModernUi.Icons.StickyNote, () => OpenNotes()));
 
         // Topic submenu
@@ -1368,7 +1375,7 @@ public partial class App : System.Windows.Application
         }
         menu.Items.Add(topicMenu);
 
-        // Group 2: 화면 표시
+        // Group 3: 화면 표시
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupDisplay, "화면 표시"));
         var modeMenu = ModernUi.MenuEntry("표시 모드", ModernUi.Icons.Layout, null);
         foreach (var (mode, name) in new[]
@@ -1388,7 +1395,7 @@ public partial class App : System.Windows.Application
         }
         menu.Items.Add(opacityMenu);
 
-        // Group 3: 설정
+        // Group 4: 설정
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupSettings, "설정"));
         menu.Items.Add(Entry("위치/크기 조정", ModernUi.Icons.MoveResize, () => SetEditMode(!EditItem.Checked), EditItem.Checked));
         menu.Items.Add(Entry(board.ContentHidden ? "콘텐츠 잠금 해제" : "콘텐츠 잠그기", ModernUi.Icons.Lock, () => { if (board.ContentHidden) EnsureUnlocked(); else SetLocked(true); }));
@@ -1413,8 +1420,8 @@ public partial class App : System.Windows.Application
         menu.Items.Add("캘린더 채팅…", null, (_, _) => OpenCalendarChat());
         menu.Items.Add("새 일정 (오늘)…", null, (_, _) => OnHotkey(HotkeyAction.NewEvent));
         menu.Items.Add("미완료 정리…", null, (_, _) => OpenRollover());
-        menu.Items.Add("오늘 브리핑 · 기간 리포트…", null, (_, _) => OpenBriefing(tab: BriefingTab.Today));
-        menu.Items.Add("기간 리포트 (월간·분기·연간)…", null, (_, _) => OpenBriefing(tab: BriefingTab.Period));
+        menu.Items.Add("오늘 브리핑…", null, (_, _) => OpenBriefing(tab: BriefingTab.Today));
+        menu.Items.Add("대시보드 (분석 · 주제 · 일지)…", null, (_, _) => OpenBriefing(tab: BriefingTab.Period));
         var undoAi = new Forms.ToolStripMenuItem("마지막 AI 추가 되돌리기…");
         undoAi.Click += (_, _) => UndoLastAi();
         menu.Items.Add(undoAi);

@@ -17,7 +17,7 @@ internal static class DevHarness
     public static void Run(MainWindow board, ItemRepository items, EventSeriesService series, EventRepository events,
                            ReminderRepository reminders, KoreanDays days, string dir, bool seed,
                            CountdownRepository countdowns, SearchService search, HistoryRepository history, ExchangeService exchange,
-                           NoteRepository notes, TimetableRepository timetable, SettingsStore settings, TagRepository? tags = null)
+                           NoteRepository notes, TimetableRepository timetable, SettingsStore settings, TagRepository? tags = null, DeskCalDb? db = null)
     {
         Directory.CreateDirectory(dir);
         var report = new StringBuilder();
@@ -109,6 +109,7 @@ internal static class DevHarness
             Milestone9Checks(board, items, events, days, notes, history, timetable, settings, exchange, dir, report);
             CellChecks(board, items, series, events, days, tags, today, dir, report);
             if (tags is not null) TagDetailSelfTests(tags, items, series, events, today, dir, report);
+            if (tags is not null && db is not null) DashboardSelfTests(db, tags, items, series, events, countdowns, timetable, settings, days, today, dir, report);
         }
 
         File.WriteAllText(Path.Combine(dir, "selftest.txt"), report.ToString());
@@ -936,6 +937,81 @@ internal static class DevHarness
             items.SoftDelete(doneTodo.Id);
             items.SoftDelete(openTodo.Id);
             tags.SoftDelete(tag.Id);
+        }
+    }
+
+    private static void DashboardSelfTests(
+        DeskCalDb db, TagRepository tags, ItemRepository items, EventSeriesService series, EventRepository events,
+        CountdownRepository countdowns, TimetableRepository timetable, SettingsStore settings, KoreanDays days,
+        DateOnly today, string dir, StringBuilder report)
+    {
+        var devTag = tags.GetOrCreate("DEV");
+        var readTag = tags.GetOrCreate("독서");
+        tags.Update(devTag with { Color = "#FF9500", Goal = new TagGoal(TagGoalKind.Count, 4, TagGoalPeriod.Week) });
+        tags.Update(readTag with { Color = "#34C759", Journal = new TagJournalConfig(Unit: "쪽", UseRating: true) });
+
+        string d0 = today.ToString("yyyy-MM-dd");
+        string d1 = today.AddDays(-1).ToString("yyyy-MM-dd");
+
+        var t1 = items.Add(d0, "대시보드 UX 개선");
+        items.SetDone(t1.Id, true);
+        tags.SetEntityTags(EntityNames.Item, t1.Id, [devTag.Id]);
+
+        var t2 = items.Add(d1, "테스트 커버리지 점검");
+        tags.SetEntityTags(EntityNames.Item, t2.Id, [devTag.Id]);
+
+        var j1 = items.AddJournal(d0, "설계 원칙 3장 완독", rating: 5, metricValue: 42);
+        tags.SetEntityTags(EntityNames.Item, j1.Id, [readTag.Id]);
+
+        var e1 = series.Create(new EventDraft("아키텍처 리뷰", "", today, new TimeOnly(10, 0), today, new TimeOnly(11, 30), RecurrenceRule.None, null, [], Done: true, TagIds: [devTag.Id]));
+        var e2 = series.Create(new EventDraft("스프린트 회고", "", today, new TimeOnly(11, 0), today, new TimeOnly(12, 0), RecurrenceRule.None, null, [], Done: false, TagIds: [devTag.Id]));
+
+        try
+        {
+            var clock = new SystemClock();
+            var actRepo = new ActivityRepository(db, clock);
+            var host = new BriefingHost(
+                () => today,
+                (d, t) => new DeskCal.Ai.BriefingBuilder(events, items, countdowns, timetable, settings, days).Build(d, t),
+                last => new DeskCal.Ai.WeeklyReviewBuilder(events, items, actRepo).Build(last),
+                () => new DeskCal.Ai.AiSettings(),
+                s => DeskCal.Ai.Llm.LlmClientFactory.Create(s),
+                new DeskCal.Ai.BriefingBackoff(settings, clock),
+                _ => { },
+                BuildPeriod: (range, cmp, tid) => new DeskCal.Ai.PeriodReportBuilder(events, items, tags, actRepo, countdowns, timetable, settings, days).Build(range, cmp, tid),
+                ListTags: () => tags.List(includeArchived: false),
+                Settings: settings,
+                Tags: tags,
+                Items: items,
+                Events: events,
+                IsDayOff: d => days.Holidays.IsDayOff(d));
+
+            var win = BriefingWindow.Build(host, out _, out _, out var ctrl, BriefingTab.Period);
+            RenderToPng((FrameworkElement)win.Content, Path.Combine(dir, "dashboard-overview.png"), 1020, 1260, ModernUi.BgBrush.Color);
+
+            ctrl!.SelectScope(devTag.Id, DashboardSubView.Timeline, true);
+            var rows = ctrl.ReadTimelineRows();
+            bool okDoneEv = rows.Any(r => r.Text.Contains("아키텍처 리뷰") && r.KindMark == "📅 ✓" && r.Struck);
+            bool okOpenEv = rows.Any(r => r.Text.Contains("스프린트 회고") && r.KindMark == "📅" && !r.Struck);
+            bool okDoneTodo = rows.Any(r => r.Text == "대시보드 UX 개선" && r.KindMark == "✓" && r.Struck);
+            bool okOpenTodo = rows.Any(r => r.Text == "테스트 커버리지 점검" && r.KindMark == "☐" && !r.Struck);
+            RenderToPng((FrameworkElement)win.Content, Path.Combine(dir, "dashboard-timeline.png"), 1020, 760, ModernUi.BgBrush.Color);
+
+            events.SetDone(e2.Id, true);
+            ctrl.Refresh();
+            var rowsAfter = ctrl.ReadTimelineRows();
+            bool okRefreshed = rowsAfter.Any(r => r.Text.Contains("스프린트 회고") && r.KindMark == "📅 ✓" && r.Struck);
+            report.AppendLine($"{(okDoneEv && okOpenEv && okDoneTodo && okOpenTodo && okRefreshed ? "PASS" : "FAIL")}: unified dashboard overview, timeline, and live refresh");
+        }
+        finally
+        {
+            series.DeleteAll(e1.Id);
+            series.DeleteAll(e2.Id);
+            items.SoftDelete(t1.Id);
+            items.SoftDelete(t2.Id);
+            items.SoftDelete(j1.Id);
+            tags.SoftDelete(devTag.Id);
+            tags.SoftDelete(readTag.Id);
         }
     }
 

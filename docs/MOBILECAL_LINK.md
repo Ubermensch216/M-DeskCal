@@ -75,3 +75,4 @@
 | 2026-12-23 | **패키지 0.1.0-beta.5 생성** (`D:\Dev\packages`, `tools/pack-libs.ps1`). 위 디자인 A안의 `DeskCal.Core` 변경이 들어감. DB 스키마(v13)·동기화 형식은 beta.4와 같음 | 패키지 참조 빌드는 0.1.0-beta.5로 올리면 반영. `BoardSettings` 기본값(색·불투명도 80%·완료 항목 아래로)이 바뀐 것에 주의 |
 | 2026-12-23 | 메모 순서용 `NoteOrder`(`DeskCal.Data`) 추가: 사용자가 끌어서 바꾼 순서를 설정 키 `memo.order`(메모 id 목록, **기기별, 동기화 안 함**)에 둠. `NoteRepository.List()`의 순서와 메모의 `updated_at`·내용은 그대로. 동기화 형식·정답 파일·DB 스키마(v13)·기존 API 변화 없음. **패키지는 다시 만들지 않음** (`Version` 그대로) | 영향 없음(추가 전용). 휴대폰의 메모 순서는 이 PC의 순서와 다를 수 있음 |
 | 2026-12-23 | **패키지 0.1.0-beta.6 생성** (`D:\Dev\packages`, `tools/pack-libs.ps1`). 위 `NoteOrder`(`DeskCal.Data`)가 들어감. DB 스키마(v13)·동기화 형식은 beta.5와 같음 | 기존 API 사용에는 영향 없음(추가 전용) |
+| 2026-12-30 | `DashboardInsights`(`DeskCal.Ai`) 추가: 통합 대시보드용 규칙 진단 엔진(`DashboardInsightEngine`)과 사실 검증형 AI 코칭 어드바이저(`DashboardAiAdvisor`, `[요약]`/`[진단]`/`[추천]`). 순수 .NET, 동기화 형식·DB 스키마·기존 API 변화 없음 | 영향 없음(추가 전용). 모바일에서도 원하면 재사용 가능 |
