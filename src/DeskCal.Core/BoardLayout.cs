@@ -34,9 +34,8 @@ public static class BoardLayout
             DisplayMode.FloatingMonth => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek).AddDays(-7 * s.PastWeeks), s.MaxRows, blankOutside: false, anchor),
             DisplayMode.FixedMonth => Month(anchor, today, s, rows: null, blankOutside: true),
             DisplayMode.FullMonth => Month(anchor, today, s, rows: 5, blankOutside: false),
-            DisplayMode.SingleLine => Line(today, s,
-                new DateOnly(anchor.Year, anchor.Month, 1), DateTime.DaysInMonth(anchor.Year, anchor.Month), anchor),
-            DisplayMode.SingleLineFloating => Line(today, s, anchor, s.LineDays, anchor),
+            DisplayMode.FixedWeek => Weeks(today, s, StartOfWeek(anchor, s.FirstDayOfWeek), rowCount: 1, blankOutside: false, anchor),
+            DisplayMode.FloatingWeek => Weeks(today, s, anchor, rowCount: 1, blankOutside: false, anchor, showWeekNumbers: false),
             _ => throw new InvalidOperationException(),
         };
     }
@@ -49,7 +48,7 @@ public static class BoardLayout
         return s.Mode switch
         {
             DisplayMode.FloatingMonth => anchor.AddDays(dir * 7 * s.MaxRows),
-            DisplayMode.SingleLineFloating => anchor.AddDays(dir * s.LineDays),
+            DisplayMode.FixedWeek or DisplayMode.FloatingWeek => anchor.AddDays(dir * 7),
             _ => new DateOnly(anchor.Year, anchor.Month, 1).AddMonths(dir),
         };
     }
@@ -60,8 +59,8 @@ public static class BoardLayout
         var s = settings.Sanitized();
         return s.Mode switch
         {
-            DisplayMode.FloatingMonth => StartOfWeek(anchor, s.FirstDayOfWeek) == StartOfWeek(today, s.FirstDayOfWeek),
-            DisplayMode.SingleLineFloating => anchor == today,
+            DisplayMode.FloatingMonth or DisplayMode.FixedWeek => StartOfWeek(anchor, s.FirstDayOfWeek) == StartOfWeek(today, s.FirstDayOfWeek),
+            DisplayMode.FloatingWeek => anchor == today,
             _ => anchor.Year == today.Year && anchor.Month == today.Month,
         };
     }
@@ -98,9 +97,10 @@ public static class BoardLayout
     }
 
     private static BoardGrid Weeks(DateOnly today, BoardSettings s, DateOnly start, int rowCount,
-                                   bool blankOutside, DateOnly anchorForMonth)
+                                   bool blankOutside, DateOnly anchorForMonth, bool showWeekNumbers = true)
     {
-        bool floating = s.Mode == DisplayMode.FloatingMonth;
+        bool floating = s.Mode is DisplayMode.FloatingMonth or DisplayMode.FixedWeek or DisplayMode.FloatingWeek;
+        bool hasWeekNumbers = showWeekNumbers && s.ShowWeekNumbers;
         var rows = new List<BoardRow>(rowCount);
         for (int r = 0; r < rowCount; r++)
         {
@@ -108,31 +108,17 @@ public static class BoardLayout
             for (int c = 0; c < 7; c++)
             {
                 var d = start.AddDays(r * 7 + c);
-                // In floating mode there is no "current month": everything counts as inside.
+                // In floating and week modes there is no "current month": everything counts as inside.
                 bool inMonth = floating || (d.Year == anchorForMonth.Year && d.Month == anchorForMonth.Month);
                 cells.Add(MakeCell(d, today, s, inMonth, blank: blankOutside && !inMonth));
             }
             var rowStart = start.AddDays(r * 7);
-            rows.Add(new BoardRow(cells, s.ShowWeekNumbers ? WeekNumber(rowStart, s) : null));
+            rows.Add(new BoardRow(cells, hasWeekNumbers ? WeekNumber(rowStart, s) : null));
         }
-        var header = Enumerable.Range(0, 7).Select(i => (DayOfWeek)(((int)s.FirstDayOfWeek + i) % 7)).ToList();
+        var header = Enumerable.Range(0, 7).Select(i => start.AddDays(i).DayOfWeek).ToList();
         var end = start.AddDays(rowCount * 7 - 1);
-        // For floating mode the title spans the shown weeks; month modes override this afterwards.
-        return new BoardGrid(start, end, 7, header, rows, s.ShowWeekNumbers);
-    }
-
-    private static BoardGrid Line(DateOnly today, BoardSettings s, DateOnly start, int count, DateOnly anchorForMonth)
-    {
-        var cells = new List<BoardCell>(count);
-        var header = new List<DayOfWeek>(count);
-        for (int i = 0; i < count; i++)
-        {
-            var d = start.AddDays(i);
-            bool inMonth = s.Mode == DisplayMode.SingleLineFloating || (d.Year == anchorForMonth.Year && d.Month == anchorForMonth.Month);
-            cells.Add(MakeCell(d, today, s, inMonth, blank: false));
-            header.Add(d.DayOfWeek);
-        }
-        return new BoardGrid(start, start.AddDays(count - 1), count, header, [new BoardRow(cells, null)], HasWeekNumbers: false);
+        // For floating and week modes the title spans the shown days; month modes override this afterwards.
+        return new BoardGrid(start, end, 7, header, rows, hasWeekNumbers);
     }
 
     private static BoardCell MakeCell(DateOnly d, DateOnly today, BoardSettings s, bool inMonth, bool blank) =>

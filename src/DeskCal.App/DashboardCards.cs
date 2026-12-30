@@ -196,7 +196,7 @@ internal static class DashboardCards
 
     public static UIElement BuildTopicAndTrendRow(
         Window win,
-        BriefingHost host,
+        DashboardHost host,
         PeriodReport report,
         string? filterTagId,
         bool topicByCount,

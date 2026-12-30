@@ -47,7 +47,7 @@ internal static class DashboardView
         double? Val,
         Tag? PrimaryTag);
 
-    public static UIElement Build(Window win, BriefingHost host, out DashboardController controller)
+    public static UIElement Build(Window win, DashboardHost host, out DashboardController controller)
     {
         var kind = PeriodKind.Month;
         var range = PeriodRange.Of(PeriodKind.Month, host.Today(), host.Today());
@@ -415,7 +415,7 @@ internal static class DashboardView
         void Render()
         {
             StyleControls();
-            var report = host.BuildPeriod!(range, compareMode, filterTagId);
+            var report = host.BuildPeriod(range, compareMode, filterTagId);
             if (lastReport is null || lastReport.Range != report.Range || lastReport.CompareMode != report.CompareMode || lastReport.FilterTag?.Id != report.FilterTag?.Id)
             {
                 aiCts?.Cancel();

@@ -1,6 +1,6 @@
 namespace DeskCal.Core;
 
-/// <summary>How the calendar board arranges days. Definitions are ours (functional equivalents of the five modes).</summary>
+/// <summary>How the calendar board arranges days.</summary>
 public enum DisplayMode
 {
     /// <summary>MaxRows weeks starting at the week of the anchor date; navigation scrolls by pages of weeks.</summary>
@@ -9,10 +9,10 @@ public enum DisplayMode
     FixedMonth = 1,
     /// <summary>The anchor's month on a constant 5 rows, neighbouring months' days shown dimmed.</summary>
     FullMonth = 2,
-    /// <summary>One row with every day of the anchor's month.</summary>
-    SingleLine = 3,
-    /// <summary>One row with LineDays days starting at the anchor date.</summary>
-    SingleLineFloating = 4,
+    /// <summary>One calendar week (7 days) containing the anchor date, starting on FirstDayOfWeek.</summary>
+    FixedWeek = 5,
+    /// <summary>One rolling week (7 days) starting on the anchor date itself.</summary>
+    FloatingWeek = 6,
 }
 
 /// <summary>How a week's number is derived.</summary>
@@ -82,8 +82,6 @@ public sealed record BoardSettings
     public int MaxRows { get; init; } = 5;
     /// <summary>Weeks before the anchor's week that <see cref="DisplayMode.FloatingMonth"/> also shows (0 to MaxRows-1).</summary>
     public int PastWeeks { get; init; }
-    /// <summary>Days shown by <see cref="DisplayMode.SingleLineFloating"/> (7-31).</summary>
-    public int LineDays { get; init; } = 14;
     public bool ShowWeekNumbers { get; init; }
     public WeekNumberRule WeekRule { get; init; } = WeekNumberRule.Iso;
     /// <summary>Bit i set = DayOfWeek i is a rest day (Sunday = bit 0).</summary>
@@ -121,7 +119,6 @@ public sealed record BoardSettings
         MaxRows = Math.Clamp(MaxRows, 2, 8),
         PastWeeks = Math.Clamp(PastWeeks, 0, Math.Clamp(MaxRows, 2, 8) - 1),
         LineGap = Math.Clamp(LineGap, 0, 8),
-        LineDays = Math.Clamp(LineDays, 7, 31),
         WeekRule = Enum.IsDefined(WeekRule) ? WeekRule : WeekNumberRule.Iso,
         Bullet = Enum.IsDefined(Bullet) ? Bullet : BulletStyle.Dot,
         TagDisplay = Enum.IsDefined(TagDisplay) ? TagDisplay : TagCellDisplay.ColorDot,

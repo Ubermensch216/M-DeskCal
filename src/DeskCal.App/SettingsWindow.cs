@@ -232,25 +232,42 @@ internal sealed class SettingsWindow : Window
     {
         var page = new StackPanel();
 
-        var modes = new (string Label, DisplayMode Value, Func<UIElement> Glyph)[]
+        var monthModes = new (string Label, DisplayMode Value, Func<UIElement> Glyph)[]
         {
             ("고정 월", DisplayMode.FixedMonth, () => Cells(7, 5, 6, 5, 2, i => i < 2 || i >= 32 ? 0 : 1)),
             ("변동 월", DisplayMode.FloatingMonth, () => WithArrows(Cells(7, 4, 6, 5, 2, _ => 1), vertical: true)),
             ("전체 월", DisplayMode.FullMonth, () => Cells(7, 5, 6, 5, 2, i => i < 2 || i >= 32 ? 0.35 : 1)),
-            ("고정 단일 행", DisplayMode.SingleLine, () => Cells(12, 1, 3, 28, 2, _ => 1)),
-            ("변동 단일 행", DisplayMode.SingleLineFloating, () => WithArrows(Cells(8, 1, 4, 28, 2, _ => 1, highlight: 2), vertical: false)),
         };
+        var weekModes = new (string Label, DisplayMode Value, Func<UIElement> Glyph)[]
+        {
+            ("오늘 기준 일주일", DisplayMode.FloatingWeek, () => WithArrows(Cells(7, 1, 6, 22, 2, _ => 1, highlight: 0), vertical: false)),
+            ("오늘이 속한 일주일", DisplayMode.FixedWeek, () => Cells(7, 1, 6, 22, 2, _ => 1, highlight: 3)),
+        };
+        var modeGroups = new StackPanel();
+        void AddModeGroup(string heading, (string Label, DisplayMode Value, Func<UIElement> Glyph)[] items, bool divider)
+        {
+            if (divider)
+                modeGroups.Children.Add(new Border { Height = 1, Background = LineBrush, Margin = new Thickness(4, 10, 4, 8) });
+            modeGroups.Children.Add(new TextBlock
+            {
+                Text = heading, FontSize = 11.5, FontWeight = FontWeights.SemiBold, Foreground = MutedBrush,
+                Margin = new Thickness(8, 0, 0, 6),
+            });
+            modeGroups.Children.Add(ChoiceCards(items, () => S.Mode, v => Apply(s => s with { Mode = v }), HorizontalAlignment.Left));
+        }
+        AddModeGroup("월 단위", monthModes, divider: false);
+        AddModeGroup("주 단위", weekModes, divider: true);
+
         var maxRows = RowCombo("최대 행", "변동 월에서 한 화면에 보이는 주 수", Range(2, 8), () => S.MaxRows, v => Apply(s => s with { MaxRows = v }));
         var past = RowCombo("지난 주 표시", "변동 월에서 이번 주 앞에 보이는 지난 주 수", Range(0, 7), () => S.PastWeeks, v => Apply(s => s with { PastWeeks = v }));
-        var days = RowCombo("한 줄 표시 일수", "변동 단일 행에서 보이는 날수", Range(7, 31), () => S.LineDays, v => Apply(s => s with { LineDays = v }));
         Gate(maxRows, () => S.Mode == DisplayMode.FloatingMonth);
         Gate(past, () => S.Mode == DisplayMode.FloatingMonth);
-        Gate(days, () => S.Mode == DisplayMode.SingleLineFloating);
-        page.Children.Add(Card("표시 방식",
-            Pad(ChoiceCards(modes, () => S.Mode, v => Apply(s => s with { Mode = v }))), maxRows, past, days));
+        page.Children.Add(Card("표시 방식", Pad(modeGroups), maxRows, past));
 
+        var weekNumbers = RowToggle("주 번호", "오늘 기준 일주일에서는 표시되지 않습니다", () => S.ShowWeekNumbers, v => Apply(s => s with { ShowWeekNumbers = v }));
+        Gate(weekNumbers, () => S.Mode != DisplayMode.FloatingWeek);
         page.Children.Add(Card("표시 효과",
-            RowToggle("주 번호", null, () => S.ShowWeekNumbers, v => Apply(s => s with { ShowWeekNumbers = v })),
+            weekNumbers,
             RowToggle("그림자", null, () => S.Shadow, v => Apply(s => s with { Shadow = v }))));
 
         page.Children.Add(Card("날짜에 함께 표시",
@@ -324,7 +341,7 @@ internal sealed class SettingsWindow : Window
         });
 
         page.Children.Add(Card("표시 및 입력",
-            RowCustom("셀에 주제 표시", "달력 칸에서 일정·할 일의 주 주제를 보여 주는 방식 (단일 행 모드는 색 점 고정)", displayCombo),
+            RowCustom("셀에 주제 표시", "달력 칸에서 일정·할 일의 주 주제를 보여 주는 방식", displayCombo),
             RowCustom("미등록 #주제 처리", "일정 제목이나 할 일에 등록되지 않은 #단어를 적었을 때 동작", unknownCombo)));
 
         // 2) Tag registry list
@@ -1473,14 +1490,12 @@ internal sealed class SettingsWindow : Window
 
     // ---- picture cards (display mode, bullets) ----------------------------------------
 
-    private UIElement ChoiceCards<T>(IReadOnlyList<(string Label, T Value, Func<UIElement> Glyph)> items, Func<T> get, Action<T> set)
+    private UIElement ChoiceCards<T>(IReadOnlyList<(string Label, T Value, Func<UIElement> Glyph)> items, Func<T> get, Action<T> set,
+                                     HorizontalAlignment align = HorizontalAlignment.Center)
     {
-        double cardW = items.Count >= 5 ? 78 : 84;
-        double cardH = items.Count >= 5 ? 58 : 62;
-        double marginX = items.Count >= 5 ? 4 : 8;
-        double viewboxMargin = items.Count >= 5 ? 8 : 10;
+        const double cardW = 84, cardH = 62, marginX = 8, viewboxMargin = 10;
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = align };
         var cards = new List<(Border Card, UIElement Check, T Value)>();
         foreach (var (label, value, glyph) in items)
         {
@@ -1499,6 +1514,7 @@ internal sealed class SettingsWindow : Window
             var frame = new Border
             {
                 CornerRadius = new CornerRadius(9), BorderThickness = new Thickness(2), BorderBrush = Brushes.Transparent, Padding = new Thickness(3),
+                HorizontalAlignment = HorizontalAlignment.Center,
                 Child = new Grid { Children = { box, check } },
             };
             var card = new StackPanel { Margin = new Thickness(marginX, 2, marginX, 2), Cursor = Cursors.Hand, Background = Brushes.Transparent };

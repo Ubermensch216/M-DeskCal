@@ -513,23 +513,21 @@ internal static class DevHarness
             board.SetTopicFilter(null);
         }
 
-        // single-line modes: up to 31 narrow cells, every day number whole
-        foreach (var line in new[] { plain with { Mode = DisplayMode.SingleLine }, plain with { Mode = DisplayMode.SingleLineFloating }, plain with { Mode = DisplayMode.SingleLineFloating, LineDays = 31 } })
+        // weekly modes: 7 full columns, exact date range and every shown line whole
+        foreach (var weekMode in new[] { plain with { Mode = DisplayMode.FixedWeek }, plain with { Mode = DisplayMode.FloatingWeek } })
         {
-            var cutTexts = new List<string>();
-            double smallest = double.MaxValue;
+            var expectedStart = weekMode.Mode == DisplayMode.FixedWeek ? BoardLayout.StartOfWeek(today, weekMode.FirstDayOfWeek) : today;
+            bool ok = true;
             foreach (var (w, h) in new[] { (640, 480), (1650, 1022) })
-                foreach (var look in new[] { line, line with { ShowWeekNumbers = true }, line with { FontSize = 24 }, line with { CellGap = 8 } })
+                foreach (var look in new[] { weekMode, weekMode with { ShowWeekNumbers = true }, weekMode with { FontSize = 24 }, weekMode with { CellGap = 8 } })
                 {
                     (board.Width, board.Height) = (w, h);
                     board.ApplySettings(look);
                     board.UpdateLayout();
-                    var (cut, small) = board.DevCutTexts();
-                    cutTexts.AddRange(cut.Select(c => $"{w} f{look.FontSize} gap{look.CellGap}: {c}"));
-                    if (ReferenceEquals(look, line)) smallest = Math.Min(smallest, small);
+                    var weekCells = board.DevCells();
+                    ok &= weekCells.Count == 7 && weekCells.Keys.Min() == expectedStart && weekCells.Keys.Max() == expectedStart.AddDays(6) && weekCells.Values.All(c => c.Whole);
                 }
-            Check($"{line.Mode} of {(line.Mode == DisplayMode.SingleLine ? "a month" : line.LineDays + " days")} shows every day number whole", cutTexts.Count == 0,
-                cutTexts.Count == 0 ? $"smallest text {smallest:0.0}" : $"{cutTexts.Count} cut: {string.Join(", ", cutTexts.Take(4))}");
+            Check($"{weekMode.Mode} shows 7 days from {expectedStart:yyyy-MM-dd} with whole lines", ok);
         }
 
         // a snapshot of a smaller window after a larger one, with the day's list closed in between, is not shrunk
@@ -970,7 +968,7 @@ internal static class DevHarness
         {
             var clock = new SystemClock();
             var actRepo = new ActivityRepository(db, clock);
-            var host = new BriefingHost(
+            var briefHost = new BriefingHost(
                 () => today,
                 (d, t) => new DeskCal.Ai.BriefingBuilder(events, items, countdowns, timetable, settings, days).Build(d, t),
                 last => new DeskCal.Ai.WeeklyReviewBuilder(events, items, actRepo).Build(last),
@@ -978,7 +976,17 @@ internal static class DevHarness
                 s => DeskCal.Ai.Llm.LlmClientFactory.Create(s),
                 new DeskCal.Ai.BriefingBackoff(settings, clock),
                 _ => { },
+                Settings: settings,
+                OpenDashboard: () => { });
+            var briefWin = BriefingWindow.Build(briefHost, out _);
+            RenderToPng((FrameworkElement)briefWin.Content, Path.Combine(dir, "briefing-window.png"), 620, 640, ModernUi.BgBrush.Color);
+
+            var dashHost = new DashboardHost(
+                Today: () => today,
                 BuildPeriod: (range, cmp, tid) => new DeskCal.Ai.PeriodReportBuilder(events, items, tags, actRepo, countdowns, timetable, settings, days).Build(range, cmp, tid),
+                Ai: () => new DeskCal.Ai.AiSettings(),
+                ClientFactory: s => DeskCal.Ai.Llm.LlmClientFactory.Create(s),
+                GoTo: _ => { },
                 ListTags: () => tags.List(includeArchived: false),
                 Settings: settings,
                 Tags: tags,
@@ -986,10 +994,10 @@ internal static class DevHarness
                 Events: events,
                 IsDayOff: d => days.Holidays.IsDayOff(d));
 
-            var win = BriefingWindow.Build(host, out _, out _, out var ctrl, BriefingTab.Period);
+            var win = DashboardWindow.Build(dashHost, out var ctrl);
             RenderToPng((FrameworkElement)win.Content, Path.Combine(dir, "dashboard-overview.png"), 1020, 1260, ModernUi.BgBrush.Color);
 
-            ctrl!.SelectScope(devTag.Id, DashboardSubView.Timeline, true);
+            ctrl.SelectScope(devTag.Id, DashboardSubView.Timeline, true);
             var rows = ctrl.ReadTimelineRows();
             bool okDoneEv = rows.Any(r => r.Text.Contains("아키텍처 리뷰") && r.KindMark == "📅 ✓" && r.Struck);
             bool okOpenEv = rows.Any(r => r.Text.Contains("스프린트 회고") && r.KindMark == "📅" && !r.Struck);
@@ -1001,7 +1009,8 @@ internal static class DevHarness
             ctrl.Refresh();
             var rowsAfter = ctrl.ReadTimelineRows();
             bool okRefreshed = rowsAfter.Any(r => r.Text.Contains("스프린트 회고") && r.KindMark == "📅 ✓" && r.Struck);
-            report.AppendLine($"{(okDoneEv && okOpenEv && okDoneTodo && okOpenTodo && okRefreshed ? "PASS" : "FAIL")}: unified dashboard overview, timeline, and live refresh");
+            bool okSeparate = briefWin.Title == "오늘 브리핑" && win.Title == "대시보드";
+            report.AppendLine($"{(okSeparate && okDoneEv && okOpenEv && okDoneTodo && okOpenTodo && okRefreshed ? "PASS" : "FAIL")}: separate briefing & dashboard windows, timeline, and live refresh");
         }
         finally
         {

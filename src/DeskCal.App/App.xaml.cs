@@ -233,7 +233,7 @@ public partial class App : System.Windows.Application
             _board.Notes.OpenRequested += id => OpenNotes(id);
             _board.SetItemSeries(new ItemSeriesRepository(db, clock, isDayOff));      // repeating items: also creates the occurrences that came into range
             _board.CountdownsChanged += CountdownsChanged;
-            _board.DataChanged += () => { TagDetailWindow.RefreshIfOpen(); BriefingWindow.RefreshDashboardIfOpen(); };
+            _board.DataChanged += () => { TagDetailWindow.RefreshIfOpen(); DashboardWindow.RefreshIfOpen(); };
             _board.ApplySettings(_boardStore.Load());
             _board.EnsureUnlocked = EnsureUnlocked;
             _board.GearClicked += ShowQuickMenu;
@@ -425,6 +425,7 @@ public partial class App : System.Windows.Application
             foreach (var w in Windows.OfType<Window>().Where(w => w is SearchWindow or NotesWindow or TimetableWindow or CountdownWindow).ToList()) w.Close();
             TagDetailWindow.CloseIfOpen();
             BriefingWindow.CloseIfOpen();
+            DashboardWindow.CloseIfOpen();
         }
         else
             ScheduleImmediateSync();
@@ -458,7 +459,7 @@ public partial class App : System.Windows.Application
         _reminderService?.Reschedule();
         NotesWindow.RefreshIfOpen();
         TagDetailWindow.RefreshIfOpen();
-        BriefingWindow.RefreshDashboardIfOpen();
+        DashboardWindow.RefreshIfOpen();
     }
 
     private void CountdownsChanged() { UpdateCards(); _board?.Refresh(); }
@@ -531,14 +532,22 @@ public partial class App : System.Windows.Application
         last => _reviewBuilder!.Build(last), () => _aiStore!.Load(), s => DeskCal.Ai.Llm.LlmClientFactory.Create(s), _backoff!,
         day => { _board!.GoToAndHighlight(day); _board.BringToFront(BriefingWindow.CurrentWindow); RememberVisibility(); },
         () => _rollover!.Find(DateOnly.FromDateTime(DateTime.Today)).Count, OpenRollover,
+        Settings: _settingsStore,
+        OpenDashboard: () => OpenDashboard());
+
+    private DashboardHost MakeDashboardHost() => new(
+        Today: () => DateOnly.FromDateTime(DateTime.Today),
         BuildPeriod: (range, cmp, tagId) => new DeskCal.Ai.PeriodReportBuilder(
             _eventRepo!, _itemRepo!, _tagRepo!, new ActivityRepository(_db!, new SystemClock()),
             _countdowns!, _timetableRepo!, _settingsStore!, _days, d => _days.Holidays.IsDayOff(d))
             .Build(range, cmp, tagId),
+        Ai: () => _aiStore!.Load(),
+        ClientFactory: s => DeskCal.Ai.Llm.LlmClientFactory.Create(s),
+        GoTo: day => { _board!.GoToAndHighlight(day); _board.BringToFront(DashboardWindow.CurrentWindow); RememberVisibility(); },
         ListTags: () => _tagRepo!.List(includeArchived: false),
         Settings: _settingsStore,
+        OpenRollover: OpenRollover,
         OpenTagSettings: () => OpenSettings(SettingsWindow.TagsTabIndex),
-        OpenTagDetail: OpenTagDetail,
         SuggestUncategorized: () => DeskCal.Ai.TagSuggester.SuggestUncategorized(
             _eventRepo!, _itemRepo!, _tagRepo!, _embedRepo, _aiStore?.Load().EmbedModel),
         ApplyTagSuggestions: picked =>
@@ -547,7 +556,7 @@ public partial class App : System.Windows.Application
                 _tagRepo!.SetEntityTags(ent, eid, [tid]);
             _board?.Refresh();
             TagDetailWindow.RefreshIfOpen();
-            BriefingWindow.RefreshDashboardIfOpen();
+            DashboardWindow.RefreshIfOpen();
         },
         Tags: _tagRepo,
         Items: _itemRepo,
@@ -557,8 +566,13 @@ public partial class App : System.Windows.Application
 
     private void OpenTagDetail(string? tagId = null)
     {
+        OpenDashboard(initialTagId: tagId, initialSubView: DashboardSubView.Timeline, allHistory: true);
+    }
+
+    private void OpenDashboard(string? initialTagId = null, DashboardSubView? initialSubView = null, bool allHistory = false)
+    {
         if (!EnsureUnlocked()) return;
-        OpenBriefing(tab: BriefingTab.Period, initialTagId: tagId, openTimeline: true);
+        DashboardWindow.Show(MakeDashboardHost(), initialTagId, initialSubView, allHistory);
     }
 
     /// <summary>Unfinished to-dos of past days: move them to today, or spread them over the next working days.</summary>
@@ -574,11 +588,11 @@ public partial class App : System.Windows.Application
     /// <summary>Weekend or public holiday: what "working day" planning (rollover, review plan) steers around.</summary>
     private bool IsNonWorkingDay(DateOnly d) => d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday || _days.Holidays.IsDayOff(d);
 
-    private void OpenBriefing(bool auto = false, BriefingTab tab = BriefingTab.Today, string? initialTagId = null, bool openTimeline = false)
+    private void OpenBriefing(bool auto = false, BriefingTab tab = BriefingTab.Today)
     {
         if (auto ? _board!.ContentHidden : !EnsureUnlocked()) return;
         var ai = _aiStore!.Load();
-        BriefingWindow.Show(MakeBriefingHost(), auto, polishAutomatically: auto && tab == BriefingTab.Today && _briefStore!.Load().UseLlm && ai.Enabled && ai.Model.Length > 0, initialTab: tab, initialTagId: initialTagId, openTimeline: openTimeline);
+        BriefingWindow.Show(MakeBriefingHost(), auto, polishAutomatically: auto && tab == BriefingTab.Today && _briefStore!.Load().UseLlm && ai.Enabled && ai.Model.Length > 0, initialTab: tab);
     }
 
     /// <summary>Once a minute: show the morning briefing when it is due, and keep the meaning-search index up to date (every ten minutes).</summary>
@@ -1285,7 +1299,7 @@ public partial class App : System.Windows.Application
                              () => OpenFolder(_gitSync!.WorkDir),
                              cb => { _gitSync!.StateChanged += cb; return () => _gitSync.StateChanged -= cb; }),
         Tags: _tagRepo,
-        OnTagsChanged: () => { _board?.Refresh(); TagDetailWindow.RefreshIfOpen(); BriefingWindow.RefreshDashboardIfOpen(); },
+        OnTagsChanged: () => { _board?.Refresh(); TagDetailWindow.RefreshIfOpen(); DashboardWindow.RefreshIfOpen(); },
         OpenTagDetail: OpenTagDetail);
 
     private static void OpenFolder(string dir)
@@ -1347,11 +1361,11 @@ public partial class App : System.Windows.Application
         menu.Items.Add(Entry("새 일정 (오늘)", ModernUi.Icons.CalendarPlus, () => OnHotkey(HotkeyAction.NewEvent)));
         menu.Items.Add(Entry("캘린더 채팅", ModernUi.Icons.Sparkles, () => OpenCalendarChat()));
         menu.Items.Add(Entry("미완료 정리", ModernUi.Icons.Rollover, OpenRollover));
-        menu.Items.Add(Entry("오늘 브리핑", ModernUi.Icons.Briefing, () => OpenBriefing(tab: BriefingTab.Today)));
+        menu.Items.Add(Entry("오늘 브리핑", ModernUi.Icons.Briefing, () => OpenBriefing()));
 
         // Group 2: 도구
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.Layers, "도구"));
-        menu.Items.Add(Entry("대시보드", ModernUi.Icons.FileText, () => OpenBriefing(tab: BriefingTab.Period)));
+        menu.Items.Add(Entry("대시보드", ModernUi.Icons.FileText, () => OpenDashboard()));
         menu.Items.Add(Entry("메모", ModernUi.Icons.StickyNote, () => OpenNotes()));
 
         // Topic submenu
@@ -1378,12 +1392,19 @@ public partial class App : System.Windows.Application
         // Group 3: 화면 표시
         menu.Items.Add(ModernUi.MenuGroupHeader(ModernUi.Icons.GroupDisplay, "화면 표시"));
         var modeMenu = ModernUi.MenuEntry("표시 모드", ModernUi.Icons.Layout, null);
-        foreach (var (mode, name) in new[]
-                 {
-                     (DisplayMode.FixedMonth, "고정 월"), (DisplayMode.FloatingMonth, "변동 월 (주 단위)"), (DisplayMode.FullMonth, "전체 월 (5줄 고정)"),
-                     (DisplayMode.SingleLine, "고정 단일 행"), (DisplayMode.SingleLineFloating, "변동 단일 행 (오늘부터)"),
-                 })
-            modeMenu.Items.Add(Entry(name, null, () => UpdateSettings(x => x with { Mode = mode }), s.Mode == mode));
+        void AddModes(string section, bool divider, params (DisplayMode Mode, string Name)[] items)
+        {
+            modeMenu.Items.Add(ModernUi.MenuSubHeader(section, topDivider: divider));
+            foreach (var (mode, name) in items)
+                modeMenu.Items.Add(Entry(name, null, () => UpdateSettings(x => x with { Mode = mode }), s.Mode == mode));
+        }
+        AddModes("월 단위", divider: false,
+            (DisplayMode.FixedMonth, "고정 월"),
+            (DisplayMode.FloatingMonth, "변동 월 (주 단위)"),
+            (DisplayMode.FullMonth, "전체 월 (5줄 고정)"));
+        AddModes("주 단위", divider: true,
+            (DisplayMode.FloatingWeek, "오늘 기준 일주일"),
+            (DisplayMode.FixedWeek, "오늘이 속한 일주일"));
         menu.Items.Add(modeMenu);
 
         var opacityMenu = ModernUi.MenuEntry("배경 투명도", ModernUi.Icons.Droplet, null);
@@ -1420,8 +1441,8 @@ public partial class App : System.Windows.Application
         menu.Items.Add("캘린더 채팅…", null, (_, _) => OpenCalendarChat());
         menu.Items.Add("새 일정 (오늘)…", null, (_, _) => OnHotkey(HotkeyAction.NewEvent));
         menu.Items.Add("미완료 정리…", null, (_, _) => OpenRollover());
-        menu.Items.Add("오늘 브리핑…", null, (_, _) => OpenBriefing(tab: BriefingTab.Today));
-        menu.Items.Add("대시보드 (분석 · 주제 · 일지)…", null, (_, _) => OpenBriefing(tab: BriefingTab.Period));
+        menu.Items.Add("오늘 브리핑…", null, (_, _) => OpenBriefing());
+        menu.Items.Add("대시보드 (분석 · 주제 · 일지)…", null, (_, _) => OpenDashboard());
         var undoAi = new Forms.ToolStripMenuItem("마지막 AI 추가 되돌리기…");
         undoAi.Click += (_, _) => UndoLastAi();
         menu.Items.Add(undoAi);

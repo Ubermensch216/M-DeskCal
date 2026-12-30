@@ -3,17 +3,15 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using DeskCal.Ai;
 using DeskCal.Ai.Llm;
-using DeskCal.Core;
 using DeskCal.Data;
-using Brushes = System.Windows.Media.Brushes;
 using HorizontalAlignment = System.Windows.HorizontalAlignment;
 using Orientation = System.Windows.Controls.Orientation;
 
 namespace DeskCal.App;
 
-internal enum BriefingTab { Today = 0, Weekly = 1, Period = 2 }
+internal enum BriefingTab { Today = 0, Weekly = 1 }
 
-/// <summary>What the unified briefing & dashboard window needs from the app.</summary>
+/// <summary>What the Today Briefing window needs from the app.</summary>
 internal sealed record BriefingHost(
     Func<DateOnly> Today,
     Func<DateOnly, DateOnly, Briefing> Build,
@@ -24,49 +22,22 @@ internal sealed record BriefingHost(
     Action<DateOnly> GoTo,
     Func<int>? OverdueCount = null,
     Action? OpenRollover = null,
-    Func<PeriodRange, CompareMode, string?, PeriodReport>? BuildPeriod = null,
-    Func<IReadOnlyList<Tag>>? ListTags = null,
     SettingsStore? Settings = null,
-    Action? OpenTagSettings = null,
-    Action<string?>? OpenTagDetail = null,
-    Func<IReadOnlyList<TagSuggestion>>? SuggestUncategorized = null,
-    Action<IReadOnlyList<(string Entity, string EntityId, string TagId)>>? ApplyTagSuggestions = null,
-    TagRepository? Tags = null,
-    ItemRepository? Items = null,
-    EventRepository? Events = null,
-    Func<DateOnly, bool>? IsDayOff = null,
-    Action? OnDataChanged = null);
+    Action? OpenDashboard = null);
 
 /// <summary>
-/// Unified Briefing & Dashboard window: "오늘 브리핑", "지난 7일 돌아보기", and "대시보드"
-/// (period analytics, AI insights, topic timeline & journal) in a single window that resizes smoothly
-/// between compact briefing tabs and the wide dashboard.
+/// Standalone Briefing window: "오늘 브리핑" and "지난 7일 돌아보기".
+/// Separate from <see cref="DashboardWindow"/> so both can remain open independently.
 /// </summary>
 internal static class BriefingWindow
 {
     private const double CompactDefaultW = 620, CompactDefaultH = 640;
-    private const double ReportDefaultW = 1020, ReportDefaultH = 780;
 
-    private sealed record OpenSession(Window Window, Action<BriefingTab> SelectTab, Action RefreshDashboard, DashboardController? Dashboard);
+    private sealed record OpenSession(Window Window, Action<BriefingTab> SelectTab);
     private static OpenSession? _session;
     internal static Window? CurrentWindow => Volatile.Read(ref _session)?.Window;
 
-    /// <summary>Refresh the open dashboard tab after calendar edits, completion toggles, or sync/import.</summary>
-    public static void RefreshDashboardIfOpen()
-    {
-        if (Volatile.Read(ref _session) is not { } session) return;
-        var dispatcher = session.Window.Dispatcher;
-        if (dispatcher.HasShutdownStarted) return;
-        void Run()
-        {
-            if (ReferenceEquals(Volatile.Read(ref _session), session) && !dispatcher.HasShutdownStarted)
-                session.RefreshDashboard();
-        }
-        if (dispatcher.CheckAccess()) Run();
-        else dispatcher.BeginInvoke(Run);
-    }
-
-    /// <summary>Close the open briefing/dashboard window (e.g., when content lock is engaged).</summary>
+    /// <summary>Close the open briefing window (e.g., when content lock is engaged).</summary>
     public static void CloseIfOpen()
     {
         if (Volatile.Read(ref _session) is not { } session) return;
@@ -86,21 +57,19 @@ internal static class BriefingWindow
         BriefingHost host,
         bool auto = false,
         bool polishAutomatically = false,
-        BriefingTab initialTab = BriefingTab.Today,
-        string? initialTagId = null,
-        bool openTimeline = false)
+        BriefingTab initialTab = BriefingTab.Today)
     {
         if (Volatile.Read(ref _session) is { } existing)
         {
             if (auto) return;
-            if (initialTab == BriefingTab.Period && existing.Dashboard is { } d)
-                d.SelectScope(initialTagId, openTimeline ? DashboardSubView.Timeline : DashboardSubView.Overview, openTimeline);
             existing.SelectTab(initialTab);
+            if (existing.Window.WindowState == WindowState.Minimized)
+                existing.Window.WindowState = WindowState.Normal;
             existing.Window.Activate();
             return;
         }
-        var win = Build(host, out var polish, out var selectTab, out var refreshDashboard, out var dashboard, initialTab, initialTagId, openTimeline);
-        var session = new OpenSession(win, selectTab, refreshDashboard, dashboard);
+        var win = Build(host, out var polish, out var selectTab, initialTab);
+        var session = new OpenSession(win, selectTab);
         Volatile.Write(ref _session, session);
         win.Closed += (_, _) => Interlocked.CompareExchange(ref _session, null, session);
         win.ShowActivated = !auto;
@@ -110,81 +79,30 @@ internal static class BriefingWindow
     }
 
     internal static Window Build(BriefingHost host, out Action<bool> polish) =>
-        Build(host, out polish, out _, out _, out _, BriefingTab.Today);
+        Build(host, out polish, out _, BriefingTab.Today);
 
+    /// <summary>The briefing window, wired but not shown.</summary>
     internal static Window Build(
         BriefingHost host,
         out Action<bool> polish,
         out Action<BriefingTab> selectTab,
-        out DashboardController? dashboard,
-        BriefingTab initialTab = BriefingTab.Today,
-        string? initialTagId = null,
-        bool openTimeline = false) =>
-        Build(host, out polish, out selectTab, out _, out dashboard, initialTab, initialTagId, openTimeline);
-
-    /// <summary>The unified window, wired but not shown.</summary>
-    private static Window Build(
-        BriefingHost host,
-        out Action<bool> polish,
-        out Action<BriefingTab> selectTab,
-        out Action refreshDashboard,
-        out DashboardController? dashboard,
-        BriefingTab initialTab = BriefingTab.Today,
-        string? initialTagId = null,
-        bool openTimeline = false)
+        BriefingTab initialTab = BriefingTab.Today)
     {
-        double compactW = LoadDim(host.Settings, "briefing.compact_w", CompactDefaultW, 560, 1200);
-        double compactH = LoadDim(host.Settings, "briefing.compact_h", CompactDefaultH, 520, 1000);
-        double reportW = LoadDim(host.Settings, "briefing.report_w", ReportDefaultW, 760, 1600);
-        double reportH = LoadDim(host.Settings, "briefing.report_h", ReportDefaultH, 580, 1200);
+        var wa = SystemParameters.WorkArea;
+        double compactW = Math.Min(LoadDim(host.Settings, "briefing.compact_w", CompactDefaultW, 560, 1200), Math.Max(560, wa.Width - 36));
+        double compactH = Math.Min(LoadDim(host.Settings, "briefing.compact_h", CompactDefaultH, 520, 1000), Math.Max(520, wa.Height - 36));
 
-        bool startWide = initialTab == BriefingTab.Period && host.BuildPeriod is not null;
         var win = new Window();
-        ModernUi.ConfigureWindow(win, startWide ? "대시보드" : "브리핑 · 대시보드", startWide ? reportW : compactW, startWide ? reportH : compactH);
+        ModernUi.ConfigureWindow(win, "오늘 브리핑", compactW, compactH);
         win.ResizeMode = ResizeMode.CanResize;
         win.MinWidth = 560;
         win.MinHeight = 520;
 
-        bool resizingProgrammatically = false;
-        bool inReportMode = startWide;
-
-        void ApplyModeSize(bool reportMode)
-        {
-            inReportMode = reportMode;
-            var wa = SystemParameters.WorkArea;
-            double targetW = Math.Min(reportMode ? reportW : compactW, Math.Max(560, wa.Width - 36));
-            double targetH = Math.Min(reportMode ? reportH : compactH, Math.Max(520, wa.Height - 36));
-            resizingProgrammatically = true;
-            try
-            {
-                win.Width = targetW;
-                win.Height = targetH;
-                if (win.IsLoaded)
-                {
-                    if (win.Left + win.Width > wa.Right) win.Left = Math.Max(wa.Left, wa.Right - win.Width);
-                    if (win.Top + win.Height > wa.Bottom) win.Top = Math.Max(wa.Top, wa.Bottom - win.Height);
-                    if (win.Left < wa.Left) win.Left = wa.Left;
-                    if (win.Top < wa.Top) win.Top = wa.Top;
-                }
-            }
-            finally { resizingProgrammatically = false; }
-        }
-
         win.SizeChanged += (_, _) =>
         {
-            if (resizingProgrammatically || !win.IsLoaded || win.WindowState != WindowState.Normal) return;
-            if (inReportMode)
-            {
-                reportW = win.Width; reportH = win.Height;
-                host.Settings?.SetInt("briefing.report_w", (int)Math.Round(reportW));
-                host.Settings?.SetInt("briefing.report_h", (int)Math.Round(reportH));
-            }
-            else
-            {
-                compactW = win.Width; compactH = win.Height;
-                host.Settings?.SetInt("briefing.compact_w", (int)Math.Round(compactW));
-                host.Settings?.SetInt("briefing.compact_h", (int)Math.Round(compactH));
-            }
+            if (!win.IsLoaded || win.WindowState != WindowState.Normal) return;
+            host.Settings?.SetInt("briefing.compact_w", (int)Math.Round(win.Width));
+            host.Settings?.SetInt("briefing.compact_h", (int)Math.Round(win.Height));
         };
 
         // ---- Tab 1: Today Briefing ----
@@ -290,7 +208,6 @@ internal static class BriefingWindow
         var todayTab = new TabItem { Header = "오늘 브리핑", Content = new ScrollViewer { Content = todayPanel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto } };
 
         var reviewItems = new StackPanel();
-        TabItem? periodTab = null;
 
         void RefreshReview()
         {
@@ -308,9 +225,9 @@ internal static class BriefingWindow
                 Text = "끝낸 것·미룬 것의 기록은 이 기능이 켜진 날부터 쌓입니다. '미룸'은 할 일을 다른 날(더 뒤)로 옮긴 경우입니다.",
                 Foreground = ModernUi.MutedBrush, FontSize = 11.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 8, 0, 0),
             });
-            if (periodTab is not null)
+            if (host.OpenDashboard is { } openDashboard)
             {
-                var linkBtn = ModernUi.SecondaryBtn("대시보드 (분석 · 인사이트 · 타임라인) 보기 →", (_, _) => tabs.SelectedItem = periodTab);
+                var linkBtn = ModernUi.SecondaryBtn("대시보드 (분석 · 인사이트 · 타임라인) 열기 →", (_, _) => openDashboard());
                 linkBtn.Margin = new Thickness(0, 12, 0, 0);
                 linkBtn.HorizontalAlignment = HorizontalAlignment.Left;
                 reviewItems.Children.Add(linkBtn);
@@ -322,60 +239,19 @@ internal static class BriefingWindow
         tabs.Items.Add(todayTab);
         tabs.Items.Add(reviewTab);
 
-        // ---- Tab 3: Unified Dashboard ----
-        DashboardController? dashCtrl = null;
-        if (host.BuildPeriod is not null)
-        {
-            var periodContent = DashboardView.Build(win, host, out dashCtrl);
-            periodTab = new TabItem { Header = "대시보드", Content = periodContent };
-            tabs.Items.Add(periodTab);
-        }
-        dashboard = dashCtrl;
-
-        bool dashboardDirty = true;
         bool suppressTabRefresh = false;
 
-        void Select(BriefingTab tab)
-        {
-            TabItem target = tab switch
-            {
-                BriefingTab.Weekly => reviewTab,
-                BriefingTab.Period when periodTab is not null => periodTab,
-                _ => todayTab,
-            };
-            tabs.SelectedItem = target;
-        }
+        void Select(BriefingTab tab) =>
+            tabs.SelectedItem = tab == BriefingTab.Weekly ? reviewTab : todayTab;
         selectTab = Select;
-
-        refreshDashboard = () =>
-        {
-            if (dashCtrl is null) return;
-            if (tabs.SelectedItem == periodTab)
-            {
-                dashboardDirty = false;
-                dashCtrl.Refresh();
-            }
-            else
-            {
-                dashboardDirty = true;
-            }
-        };
 
         tabs.SelectionChanged += (_, e) =>
         {
-            if (e.OriginalSource != tabs) return;
-            bool wantWide = tabs.SelectedItem == periodTab;
-            if (wantWide != inReportMode) ApplyModeSize(wantWide);
-            if (suppressTabRefresh) return;
+            if (e.OriginalSource != tabs || suppressTabRefresh) return;
             if (tabs.SelectedItem == reviewTab) RefreshReview();
-            else if (tabs.SelectedItem == periodTab && dashCtrl is not null && dashboardDirty)
-            {
-                dashboardDirty = false;
-                dashCtrl.Refresh();
-            }
         };
 
-        var header = ModernUi.Header(ModernUi.Icons.Briefing, "브리핑 · 대시보드", "오늘 브리핑, 지난 7일 돌아보기, 기간 분석·AI 인사이트·주제 타임라인·일지를 한 창에서 확인합니다");
+        var header = ModernUi.Header(ModernUi.Icons.Briefing, "오늘 브리핑", "오늘 하루의 일정·할 일 요약과 지난 7일 돌아보기를 확인합니다");
         var closeBtn = ModernUi.SecondaryBtn("닫기", (_, _) => win.Close());
         var footer = ModernUi.ActionFooter([], closeBtn);
         win.Content = ModernUi.PageShell(header, footer, tabs);
@@ -385,15 +261,7 @@ internal static class BriefingWindow
         Refresh();
         RefreshReview();
         suppressTabRefresh = true;
-        try
-        {
-            Select(initialTab);
-            if (initialTab == BriefingTab.Period && dashCtrl is not null)
-            {
-                dashboardDirty = false;
-                dashCtrl.SelectScope(initialTagId, openTimeline ? DashboardSubView.Timeline : DashboardSubView.Overview, openTimeline);
-            }
-        }
+        try { Select(initialTab); }
         finally { suppressTabRefresh = false; }
         return win;
     }

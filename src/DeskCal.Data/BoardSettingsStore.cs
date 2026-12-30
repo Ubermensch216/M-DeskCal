@@ -36,7 +36,6 @@ public sealed class BoardSettingsStore(SettingsStore store)
             Mode = Enum(store, "mode", d.Mode),
             FirstDayOfWeek = Enum(store, "first_dow", d.FirstDayOfWeek),
             MaxRows = store.GetInt(Prefix + "max_rows", d.MaxRows),
-            LineDays = store.GetInt(Prefix + "line_days", d.LineDays),
             ShowWeekNumbers = store.GetBool(Prefix + "week_numbers", d.ShowWeekNumbers),
             WeekRule = Enum(store, "week_rule", d.WeekRule),
             OffDaysMask = store.GetInt(Prefix + "off_days", d.OffDaysMask),
@@ -83,7 +82,6 @@ public sealed class BoardSettingsStore(SettingsStore store)
         store.SetString(Prefix + "mode", s.Mode.ToString());
         store.SetString(Prefix + "first_dow", s.FirstDayOfWeek.ToString());
         store.SetInt(Prefix + "max_rows", s.MaxRows);
-        store.SetInt(Prefix + "line_days", s.LineDays);
         store.SetBool(Prefix + "week_numbers", s.ShowWeekNumbers);
         store.SetString(Prefix + "week_rule", s.WeekRule.ToString());
         store.SetInt(Prefix + "off_days", s.OffDaysMask);

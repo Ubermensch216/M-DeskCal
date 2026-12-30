@@ -805,4 +805,28 @@ internal static class ModernUi
         sep.Template = new ControlTemplate(typeof(Separator)) { VisualTree = bd };
         return sep;
     }
+
+    /// <summary>Sub-section label with an optional divider bar, for grouping items inside a submenu.</summary>
+    public static MenuItem MenuSubHeader(string title, bool topDivider = true)
+    {
+        var root = new StackPanel();
+        if (topDivider)
+            root.Children.Add(new Border { Height = 1, Background = LineBrush, Margin = new Thickness(2, 5, 2, 5) });
+        root.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 11,
+            FontWeight = FontWeights.Bold,
+            Foreground = MutedBrush,
+            Margin = new Thickness(10, topDivider ? 1 : 2, 10, 3),
+        });
+
+        var mi = new MenuItem { Header = root, IsHitTestVisible = false, Focusable = false };
+        var tpl = new ControlTemplate(typeof(MenuItem));
+        var cp = new FrameworkElementFactory(typeof(ContentPresenter));
+        cp.SetValue(ContentPresenter.ContentSourceProperty, "Header");
+        tpl.VisualTree = cp;
+        mi.Template = tpl;
+        return mi;
+    }
 }
