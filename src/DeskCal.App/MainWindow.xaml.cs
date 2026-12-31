@@ -60,8 +60,27 @@ public partial class MainWindow : Window
     ];
 
     private static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI Symbol");
+    private static readonly DropShadowEffect FrameShadow = CreateFrameShadow();
+
+    private static DropShadowEffect CreateFrameShadow()
+    {
+        var effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 2, Opacity = 0.55, Color = Colors.Black };
+        effect.Freeze();
+        return effect;
+    }
 
     private BoardPalette _palette = UiColors.Palette(new BoardSettings());
+    private BoardPalette? _appliedPalette;
+    private double _appliedFontSize = double.NaN;
+    private string? _cachedFontName;
+    private FontFamily? _cachedFont;
+
+    private FontFamily ResolveFont(string name)
+    {
+        if (_cachedFont is not null && _cachedFontName == name) return _cachedFont;
+        _cachedFontName = name;
+        return _cachedFont = new FontFamily(name);
+    }
 
     private int _renderSuspend;
     private bool _renderPending;
@@ -148,6 +167,9 @@ public partial class MainWindow : Window
         LayoutNotePanel();
     }
 
+    private (WpfBrush? Photo, double SkinShade, double BgOpacity, Rgb Panel, bool IsLight, int W, int H, int Col, int NoteW)? _behindNotesKey;
+    private Rgb _behindNotesValue;
+
     /// <summary>What the memo panel's background looks like, for choosing the ink of notes one can see through.</summary>
     private Rgb BehindNotes()
     {
@@ -157,6 +179,11 @@ public partial class MainWindow : Window
         var seen = _palette.Panel.Over(wallpaper, s.BackgroundOpacity);
         double w = Frame.ActualWidth, h = Frame.ActualHeight;
         if (SkinLayer.Background is not { } photo || w < 1 || h < 1) return seen;
+
+        double noteWidth = Notes.Width > 0 ? Notes.Width : NotePanelView.FullWidth;
+        var key = ((WpfBrush?)photo, _skinShade, s.BackgroundOpacity, _palette.Panel, _palette.IsLight,
+            (int)Math.Round(w), (int)Math.Round(h), Grid.GetColumn(Notes), (int)Math.Round(noteWidth));
+        if (_behindNotesKey == key) return _behindNotesValue;
 
         // the photo in a few pixels, of which the panel's columns count
         const int cols = 32, rows = 16;
@@ -170,12 +197,15 @@ public partial class MainWindow : Window
         small.Render(dv);
         var px = new byte[cols * rows * 4];
         small.CopyPixels(px, cols * 4, 0);
-        int n = Math.Clamp((int)Math.Round(cols * (Notes.Width > 0 ? Notes.Width : NotePanelView.FullWidth) / w), 1, cols), first = Grid.GetColumn(Notes) == 0 ? 0 : cols - n;
+        int n = Math.Clamp((int)Math.Round(cols * noteWidth / w), 1, cols), first = Grid.GetColumn(Notes) == 0 ? 0 : cols - n;
         double Average(int channel) => Enumerable.Range(0, rows).SelectMany(y => Enumerable.Range(first, n).Select(x => (double)px[(y * cols + x) * 4 + channel])).Average();
         double alpha = Average(3) / 255;
         if (alpha == 0) return seen;         // beside a photo that does not fill the background
         byte Channel(int c) => (byte)Math.Min(255, Average(c) / alpha);
-        return _palette.Panel.Over(new Rgb(Channel(2), Channel(1), Channel(0)).Over(seen, alpha * s.BackgroundOpacity), _skinShade);
+        var result = _palette.Panel.Over(new Rgb(Channel(2), Channel(1), Channel(0)).Over(seen, alpha * s.BackgroundOpacity), _skinShade);
+        _behindNotesKey = key;
+        _behindNotesValue = result;
+        return result;
     }
 
     /// <summary>Widen the window for the memo panel, or take it away when it has nothing to show or no room. Not in edit mode, while the user holds the window.</summary>
@@ -1490,10 +1520,10 @@ public partial class MainWindow : Window
         ExtendRepeats();
         var grid = BoardLayout.Build(_anchor, _renderedToday, s);
         var byDay = _dayItems = _contentHidden ? [] : LoadItems(grid);
-        _countdownLabels = _contentHidden || _countdowns is null ? [] : CountdownLabels();
+        var allCountdowns = _contentHidden || _countdowns is null ? [] : _countdowns.List();
+        _countdownLabels = allCountdowns.Count == 0 ? [] : CountdownLabels(allCountdowns);
         var eventsByDay = _dayEvents = _contentHidden ? [] : LoadEvents(grid);
-        _itemsWithReminder = _contentHidden ? [] : LoadItemReminderIds();
-        _eventsWithReminder = _contentHidden ? [] : LoadEventReminderIds();
+        (_itemsWithReminder, _eventsWithReminder) = _contentHidden ? ([], []) : LoadReminderOwnerIds();
         _eventTags = _contentHidden || _tags is null ? [] : _tags.GetAllEntityTags(EntityNames.Event);
         _itemTags = _contentHidden || _tags is null ? [] : _tags.GetAllEntityTags(EntityNames.Item);
         _cellBgs = _contentHidden ? [] : LoadCellBgs();
@@ -1512,13 +1542,15 @@ public partial class MainWindow : Window
 
         // frame: background, opacity, shadow
         Frame.Background = UiColors.Frozen(_palette.Panel, (byte)Math.Round(s.BackgroundOpacity * 255));
-        Frame.Margin = new Thickness(s.Shadow ? 12 : 0);
-        Frame.Effect = s.Shadow ? new DropShadowEffect { BlurRadius = 16, ShadowDepth = 2, Opacity = 0.55, Color = Colors.Black } : null;
+        var wantMargin = new Thickness(s.Shadow ? 12 : 0);
+        if (Frame.Margin != wantMargin) Frame.Margin = wantMargin;
+        var wantEffect = s.Shadow ? FrameShadow : null;
+        if (!ReferenceEquals(Frame.Effect, wantEffect)) Frame.Effect = wantEffect;
 
         var text = UiColors.Frozen(_palette.Text);
         var muted = UiColors.Frozen(_palette.Muted);
         var off = UiColors.Frozen(_palette.OffDay);
-        var font = new FontFamily(s.FontFamily);
+        var font = ResolveFont(s.FontFamily);
 
         foreach (var tb in new[] { MonthTitle, TodayText }) { tb.Foreground = text; tb.FontFamily = font; }      // the glyphs keep their own icon font
         if (!_syncRunning) SyncIcon.Stroke = text;
@@ -1530,8 +1562,8 @@ public partial class MainWindow : Window
         {
             TopicFilterText.Text = (_filterDimMode ? $"#{activeFilterTag.Name} 강조 중  ✕" : $"#{activeFilterTag.Name}만 표시 중  ✕");
             var fc = UiColors.Parse(activeFilterTag.Color, Color.FromRgb(0x2F, 0x8C, 0xFF));
-            TopicFilterBadge.Background = new SolidColorBrush(WithAlpha(fc, 0x66));
-            TopicFilterBadge.BorderBrush = new SolidColorBrush(WithAlpha(fc, 0xCC));
+            TopicFilterBadge.Background = UiColors.Frozen(WithAlpha(fc, 0x66));
+            TopicFilterBadge.BorderBrush = UiColors.Frozen(WithAlpha(fc, 0xCC));
             TopicFilterBadge.Visibility = Visibility.Visible;
         }
         else
@@ -1600,7 +1632,7 @@ public partial class MainWindow : Window
             Place(week, r + 1, colOffset);
         }
 
-        RenderCountdownBar(text, muted, font, NotePanel.TitleSize(s.FontSize));
+        RenderCountdownBar(allCountdowns, text, muted, font, NotePanel.TitleSize(s.FontSize));
         UpdateNotePanel();
         FillDayList();
         if (focused is { } day) FocusDay(day);
@@ -1614,7 +1646,7 @@ public partial class MainWindow : Window
     {
         double a = c.A / 255.0, all = a + (1 - a) * _backing;
         byte Mix(byte own, byte panel) => (byte)Math.Round((own * a + panel * (1 - a) * _backing) / all);
-        return new SolidColorBrush(Color.FromArgb((byte)Math.Round(all * 255), Mix(c.R, _palette.Panel.R), Mix(c.G, _palette.Panel.G), Mix(c.B, _palette.Panel.B)));
+        return UiColors.Frozen(Color.FromArgb((byte)Math.Round(all * 255), Mix(c.R, _palette.Panel.R), Mix(c.G, _palette.Panel.G), Mix(c.B, _palette.Panel.B)));
     }
 
     // ---- the keyboard ---------------------------------------------------------------
@@ -1729,12 +1761,13 @@ public partial class MainWindow : Window
         if (_contentHidden || !_cells.TryGetValue(day, out var cell)) { CloseDayList(); return; }
         var (items, events) = (_dayItems.GetValueOrDefault(day) ?? [], _dayEvents.GetValueOrDefault(day) ?? []);
         DayListLines.Children.Clear();
-        foreach (var line in DayLines(day, items, events, withBars: true)) DayListLines.Children.Add(line);
+        var font = ResolveFont(_settings.FontFamily);
+        foreach (var line in DayLines(day, items, events, withBars: true, font: font)) DayListLines.Children.Add(line);
 
         DayListPanel.Background = UiColors.Frozen(_palette.Text.Over(_palette.Panel, 0.06), 0xFA);
         DayListPanel.BorderBrush = UiColors.Frozen(_palette.TodayLine);
         DayListTitle.Foreground = UiColors.Frozen(_palette.Text);
-        DayListTitle.FontFamily = new FontFamily(_settings.FontFamily);
+        DayListTitle.FontFamily = font;
         DayListTitle.FontSize = NotePanel.TitleSize(_settings.FontSize);
         DayListTitle.Text = $"{day.ToString("M", CultureInfo.CurrentCulture)} {CultureInfo.CurrentCulture.DateTimeFormat.GetDayName(day.DayOfWeek)} · {DayListLines.Children.Count}개";
         DayListLayer.Visibility = Visibility.Visible;
@@ -1809,15 +1842,23 @@ public partial class MainWindow : Window
     private void ApplyPalette()
     {
         _palette = UiColors.Palette(_settings);
-        foreach (var (key, color, alpha) in new[]
-                 {
-                     ("BoardText", _palette.Text, 0xFF), ("BoardMuted", _palette.Muted, 0xFF), ("BoardLink", _palette.Link, 0xFF),
-                     ("BoardSoft", _palette.Text, 0x14), ("BoardHover", _palette.Text, 0x24), ("BoardControl", _palette.Text, 0x66), ("BoardFocus", _palette.Focus, 0xFF),
-                 })
-            Resources[key] = UiColors.Frozen(color, (byte)alpha);
-        double size = Math.Round(14 + _settings.FontSize * 1.2);
-        (Resources["HeadSize"], Resources["HeadRound"]) = (size, new CornerRadius(size / 2));
-        (Resources["HeadFont"], Resources["HeadIcon"]) = (NotePanel.TitleSize(_settings.FontSize), Math.Max(12, _settings.FontSize));
+        if (_appliedPalette != _palette)
+        {
+            _appliedPalette = _palette;
+            foreach (var (key, color, alpha) in new[]
+                     {
+                         ("BoardText", _palette.Text, 0xFF), ("BoardMuted", _palette.Muted, 0xFF), ("BoardLink", _palette.Link, 0xFF),
+                         ("BoardSoft", _palette.Text, 0x14), ("BoardHover", _palette.Text, 0x24), ("BoardControl", _palette.Text, 0x66), ("BoardFocus", _palette.Focus, 0xFF),
+                     })
+                Resources[key] = UiColors.Frozen(color, (byte)alpha);
+        }
+        if (_appliedFontSize != _settings.FontSize)
+        {
+            _appliedFontSize = _settings.FontSize;
+            double size = Math.Round(14 + _settings.FontSize * 1.2);
+            (Resources["HeadSize"], Resources["HeadRound"]) = (size, new CornerRadius(size / 2));
+            (Resources["HeadFont"], Resources["HeadIcon"]) = (NotePanel.TitleSize(_settings.FontSize), Math.Max(12, _settings.FontSize));
+        }
     }
 
     private void HeadMiddle_SizeChanged(object sender, SizeChangedEventArgs e) => PlaceHeader();
@@ -1863,10 +1904,10 @@ public partial class MainWindow : Window
     }
 
     /// <summary>"D-12" per countdown id, for the items that count down to a day.</summary>
-    private Dictionary<string, string> CountdownLabels()
+    private Dictionary<string, string> CountdownLabels(IReadOnlyList<Countdown> countdowns)
     {
         var map = new Dictionary<string, string>();
-        foreach (var cd in _countdowns!.List())
+        foreach (var cd in countdowns)
             if (CountdownCalc.Compute(cd, _renderedToday) is { } st) map[cd.Id] = st.Label;
         return map;
     }
@@ -1881,11 +1922,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The strip under the grid: the countdowns that asked to be shown there, nearest first.</summary>
-    private void RenderCountdownBar(WpfBrush text, WpfBrush muted, FontFamily font, double size)
+    private void RenderCountdownBar(IReadOnlyList<Countdown> countdowns, WpfBrush text, WpfBrush muted, FontFamily font, double size)
     {
         CountdownBar.Children.Clear();
-        var shown = _countdowns is null || _contentHidden ? []
-            : CountdownCalc.Ordered(_countdowns.List().Where(c => c.ShowBottom), _renderedToday);
+        var shown = countdowns.Count == 0 ? []
+            : CountdownCalc.Ordered(countdowns.Where(c => c.ShowBottom), _renderedToday);
         foreach (var (cd, status) in shown)
         {
             // one chip per countdown: the "D-12" label in bold, then the title; D-Day itself gets the accent fill
@@ -1931,11 +1972,18 @@ public partial class MainWindow : Window
         return result;
     }
 
-    private HashSet<string> LoadItemReminderIds() =>
-        _reminders is null ? [] : _reminders.ListAll().Where(r => r.OwnerType == ReminderOwner.Item).Select(r => r.OwnerId).ToHashSet();
-
-    private HashSet<string> LoadEventReminderIds() =>
-        _reminders is null ? [] : _reminders.ListAll().Where(r => r.OwnerType == ReminderOwner.Event).Select(r => r.OwnerId).ToHashSet();
+    private (HashSet<string> Items, HashSet<string> Events) LoadReminderOwnerIds()
+    {
+        var items = new HashSet<string>();
+        var events = new HashSet<string>();
+        if (_reminders is null) return (items, events);
+        foreach (var r in _reminders.ListAll())
+        {
+            if (r.OwnerType == ReminderOwner.Item) items.Add(r.OwnerId);
+            else if (r.OwnerType == ReminderOwner.Event) events.Add(r.OwnerId);
+        }
+        return (items, events);
+    }
 
     private readonly List<(BoardRow Row, WeekPanel Panel)> _weeks = [];
 
@@ -1985,15 +2033,15 @@ public partial class MainWindow : Window
         bool isDayOffCell = isHoliday || (s.ShowOffDays && cell.IsOffDay);
 
         if (_cellBgs.TryGetValue(cell.Date, out var cellBgHex) && UiColors.Parse(cellBgHex, Colors.Transparent) is { A: > 0 } cc)
-            border.Background = new SolidColorBrush(WithAlpha(cc, 0x66));
+            border.Background = UiColors.Frozen(WithAlpha(cc, 0x66));
         else if (isHighlighted)
-            border.Background = new SolidColorBrush(Color.FromArgb(0x38, 0xFF, 0xC8, 0x57));
+            border.Background = UiColors.Frozen(Color.FromArgb(0x38, 0xFF, 0xC8, 0x57));
         else if (cell.IsToday)
             border.Background = UiColors.Frozen(BoardPalette.Today, 0x33);
         else if (isDayOffCell && !string.IsNullOrWhiteSpace(s.HolidayBgColor))
         {
             var hc = UiColors.Parse(s.HolidayBgColor, Colors.Transparent);
-            if (hc.A > 0) border.Background = new SolidColorBrush(WithAlpha(hc, (byte)(isPast ? 0x26 : 0x44)));
+            if (hc.A > 0) border.Background = UiColors.Frozen(WithAlpha(hc, (byte)(isPast ? 0x26 : 0x44)));
         }
 
         bool ownColor = border.Background is SolidColorBrush { Color.A: > 0 };
@@ -2037,12 +2085,13 @@ public partial class MainWindow : Window
         {
             Foreground = UiColors.Frozen(_palette.Link), FontFamily = font, FontSize = itemSize, FontWeight = FontWeights.Bold, Padding = new Thickness(CellInset, s.LineGap, CellInset, 0),
             Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand, ToolTip = "그날 전체 보기",
+            Visibility = Visibility.Hidden,
             Opacity = CellVisualTone.MoreLinkOpacity(isPast, hasOpenTodo, _palette.IsLight, cell.InAnchorMonth),
         };
         more.MouseLeftButtonDown += (_, e) => { if (_editMode) return; e.Handled = true; ShowDayList(cell.Date); };
         var cellHead = MakeHead(number, head, info, s, font, size);
         cellHead.Opacity = CellVisualTone.HeadOpacity(isPast, _palette.IsLight, cell.InAnchorMonth);
-        var content = new CellPanel(cellHead, DayLines(cell.Date, items, events, withBars: false, inAnchorMonth: cell.InAnchorMonth), more, LineHeight(font))
+        var content = new CellPanel(cellHead, DayLines(cell.Date, items, events, withBars: false, inAnchorMonth: cell.InAnchorMonth, font: font), more, LineHeight(font))
         {
             Background = _backing > 0 && !ownColor ? UiColors.Frozen(_palette.Panel, (byte)Math.Round(_backing * 255)) : null,
             Opacity = cell.InAnchorMonth ? 1.0 : CellVisualTone.OtherMonthOpacity,
@@ -2081,7 +2130,7 @@ public partial class MainWindow : Window
         // hover state layer: shows which day a double-click will open
         var restBg = border.Background;
         var restColor = (restBg as SolidColorBrush)?.Color ?? Colors.Transparent;
-        var hoverBg = new SolidColorBrush(restColor.A < 0x14
+        var hoverBg = UiColors.Frozen(restColor.A < 0x14
             ? WithAlpha(((SolidColorBrush)text).Color, 0x14)
             : WithAlpha(restColor, (byte)Math.Min(0xFF, restColor.A + 0x1C)));
         border.MouseEnter += (_, _) =>
@@ -2134,10 +2183,10 @@ public partial class MainWindow : Window
 
     /// <summary>The events and to-dos of a day, in the order they are shown, without those the topic filter hides.</summary>
     /// <param name="withBars">Also the events of several days, which the week shows as bars across its cells.</param>
-    private List<FrameworkElement> DayLines(DateOnly day, List<Item> items, List<EventOccurrence> events, bool withBars, bool inAnchorMonth = true)
+    private List<FrameworkElement> DayLines(DateOnly day, List<Item> items, List<EventOccurrence> events, bool withBars, bool inAnchorMonth = true, FontFamily? font = null)
     {
         var s = _settings;
-        var (text, font, size) = (UiColors.Frozen(_palette.Text), new FontFamily(s.FontFamily), NotePanel.TitleSize(s.FontSize));
+        var (text, resolvedFont, size) = (UiColors.Frozen(_palette.Text), font ?? ResolveFont(s.FontFamily), NotePanel.TitleSize(s.FontSize));
         var lines = new List<FrameworkElement>();
         void Add(List<Tag>? tags, Func<FrameworkElement> make)
         {
@@ -2148,11 +2197,11 @@ public partial class MainWindow : Window
             lines.Add(line);
         }
 
-        foreach (var occ in events.Where(o => withBars || !o.IsMultiDay)) Add(_eventTags.GetValueOrDefault(occ.Event.Id), () => MakeEventLine(occ, day, text, font, size, asBar: false, inAnchorMonth: inAnchorMonth));
+        foreach (var occ in events.Where(o => withBars || !o.IsMultiDay)) Add(_eventTags.GetValueOrDefault(occ.Event.Id), () => MakeEventLine(occ, day, text, resolvedFont, size, asBar: false, inAnchorMonth: inAnchorMonth));
         var shown = s.ShowCompleted ? items : items.Where(i => !i.Done).ToList();
         if (s.MoveDoneToBottom) shown = shown.OrderBy(i => i.Done).ToList();   // stable: keeps the written order inside each group
         int n = 0;
-        foreach (var item in shown) Add(_itemTags.GetValueOrDefault(item.Id), () => MakeLine(item, ++n, s, text, font, size, day, inAnchorMonth: inAnchorMonth));
+        foreach (var item in shown) Add(_itemTags.GetValueOrDefault(item.Id), () => MakeLine(item, ++n, s, text, resolvedFont, size, day, inAnchorMonth: inAnchorMonth));
         return lines;
     }
 
@@ -2195,7 +2244,8 @@ public partial class MainWindow : Window
     private FrameworkElement MakeEventLine(EventOccurrence occ, DateOnly day, WpfBrush text, FontFamily font, double size, bool asBar = false, bool inAnchorMonth = true)
     {
         bool past = asBar ? occ.EndDate < _renderedToday : day < _renderedToday;
-        bool routine = !occ.IsMultiDay && RecurrenceRule.From(occ.Event).IsRoutine;
+        var rule = RecurrenceRule.From(occ.Event);
+        bool routine = !occ.IsMultiDay && rule.IsRoutine;
         bool done = occ.Event.Done;
         double lineOpacity = CellVisualTone.EventOpacity(done, past, _palette.IsLight, inAnchorMonth);
         if (routine && lineOpacity >= 1.0) text = UiColors.Frozen(_palette.Muted);
@@ -2207,7 +2257,7 @@ public partial class MainWindow : Window
         string donePrefix = done ? "✓ " : "";
         string lead = day > occ.Date && !asBar ? "↳ " : "";
         string? time = day > occ.Date ? null : occ.StartTime is { } t ? $"{t:HH:mm}" : null;
-        bool repeating = RecurrenceRule.From(occ.Event).IsRepeating;
+        bool repeating = rule.IsRepeating;
 
         var tb = new TextBlock
         {
@@ -2266,9 +2316,9 @@ public partial class MainWindow : Window
         }
 
         // a soft chip in the event's own colour (left bar + faint tint): fainter on past days, none for a done event or an everyday routine
-        var tint = done || routine
+        WpfBrush tint = done || routine
             ? Brushes.Transparent
-            : new SolidColorBrush(WithAlpha(color.Color, (byte)(asBar ? (past ? 0x26 : 0x57) : past ? 0x16 : 0x38)));
+            : UiColors.Frozen(WithAlpha(color.Color, (byte)(asBar ? (past ? 0x26 : 0x57) : past ? 0x16 : 0x38)));
         var row = new Border
         {
             Margin = new Thickness(1, _settings.LineGap, 1, 0), Padding = new Thickness(3, 0, 4, 0), CornerRadius = new CornerRadius(1, 4, 4, 1),
@@ -2307,8 +2357,8 @@ public partial class MainWindow : Window
             (byte)((c.B * 35 + tc.B * 65) / 100));
         return new Border
         {
-            Background = new SolidColorBrush(WithAlpha(c, 0x1C)),
-            BorderBrush = new SolidColorBrush(WithAlpha(c, 0x42)),
+            Background = UiColors.Frozen(WithAlpha(c, 0x1C)),
+            BorderBrush = UiColors.Frozen(WithAlpha(c, 0x42)),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(3.5, 0, 3.5, 0),
@@ -2317,7 +2367,7 @@ public partial class MainWindow : Window
             Opacity = opacity,
             Child = new TextBlock
             {
-                Text = "#" + tag.Name, Foreground = new SolidColorBrush(fg), FontFamily = font, FontSize = fontSize,
+                Text = "#" + tag.Name, Foreground = UiColors.Frozen(fg), FontFamily = font, FontSize = fontSize,
                 Opacity = 0.82, VerticalAlignment = VerticalAlignment.Center,
             },
         };
@@ -2403,7 +2453,7 @@ public partial class MainWindow : Window
         var line = new Border
         {
             Margin = new Thickness(1, s.LineGap, 1, 0), Padding = new Thickness(0, 0, 4, 0), CornerRadius = new CornerRadius(4), Child = row,
-            Background = item.BgColor is { } bgHex ? new SolidColorBrush(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x3D)) : Brushes.Transparent,
+            Background = item.BgColor is { } bgHex ? UiColors.Frozen(WithAlpha(UiColors.Parse(bgHex, Colors.Transparent), 0x3D)) : Brushes.Transparent,
             Opacity = lineOpacity,
         };
         row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });

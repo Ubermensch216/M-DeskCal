@@ -70,7 +70,7 @@ internal sealed class CellHead : Panel
     internal double Taken
     {
         get => _taken;
-        set { if (_taken != value) { _taken = value; InvalidateMeasure(); } }
+        set { if (_taken != value) { _taken = value; if (IsMeasureValid) InvalidateMeasure(); } }
     }
     private double _taken;
 
@@ -185,7 +185,12 @@ internal sealed class CellPanel : Panel
     /// <summary>The number of lines left out, bars included.</summary>
     internal int Hidden => _fit.Hidden;
 
-    internal void Use(WeekFit.Day fit) { _fit = fit; InvalidateMeasure(); InvalidateVisual(); }
+    internal void Use(WeekFit.Day fit)
+    {
+        _fit = fit;
+        if (IsMeasureValid) InvalidateMeasure();
+        InvalidateVisual();
+    }
 
     /// <summary>Something at the right end of the first line for the moment, in place of the lunar date. Not shown where "+N" stands there.</summary>
     internal FrameworkElement? Corner

@@ -11,47 +11,57 @@ public sealed class BoardSettingsStore(SettingsStore store)
     public BoardSettings Load()
     {
         var d = new BoardSettings();   // defaults
+        var all = store.GetAll(Prefix);
+        string? Str(string key) => all.TryGetValue(Prefix + key, out var v) ? v : null;
+        bool Bool(string key, bool fallback) => Str(key) switch { "1" => true, "0" => false, _ => fallback };
+        int Int(string key, int fallback) =>
+            int.TryParse(Str(key), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : fallback;
+        T ParseEnum<T>(string key, T fallback) where T : struct, Enum =>
+            System.Enum.TryParse<T>(Str(key), ignoreCase: true, out var v) && System.Enum.IsDefined(v) ? v : fallback;
+        double ParseDouble(string key, double fallback) =>
+            double.TryParse(Str(key), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : fallback;
+
         var s = d with
         {
-            ShowLunar = store.GetBool(Prefix + "show_lunar", d.ShowLunar),
-            ShowSolarTerms = store.GetBool(Prefix + "show_terms", d.ShowSolarTerms),
-            ShowHolidays = store.GetBool(Prefix + "show_holidays", d.ShowHolidays),
-            ShowFestivals = store.GetBool(Prefix + "show_festivals", d.ShowFestivals),
-            HolidayColor = store.GetString(Prefix + "holiday_color") ?? d.HolidayColor,
-            HolidayBgColor = store.GetString(Prefix + "holiday_bg_color") ?? d.HolidayBgColor,
-            TermColor = store.GetString(Prefix + "term_color") ?? d.TermColor,
-            Bullet = Enum(store, "bullet", d.Bullet),
-            ShowCompleted = store.GetBool(Prefix + "show_completed", d.ShowCompleted),
-            MoveDoneToBottom = store.GetBool(Prefix + "done_to_bottom", d.MoveDoneToBottom),
-            ShowReminderMark = store.GetBool(Prefix + "reminder_mark", d.ShowReminderMark),
-            TagDisplay = Enum(store, "tag_display", d.TagDisplay),
-            UnknownTag = Enum(store, "unknown_tag", d.UnknownTag),
-            LineGap = store.GetInt(Prefix + "line_gap", d.LineGap),
-            PastWeeks = store.GetInt(Prefix + "past_weeks", d.PastWeeks),
-            CompleteSound = store.GetBool(Prefix + "complete_sound", d.CompleteSound),
-            ReminderSound = store.GetBool(Prefix + "reminder_sound", d.ReminderSound),
-            BugiAlert = store.GetBool(Prefix + "bugi_alert", d.BugiAlert),
-            BugiSchedule = store.GetBool(Prefix + "bugi_schedule", d.BugiSchedule),
-            BugiScheduleTitles = store.GetBool(Prefix + "bugi_schedule_titles", d.BugiScheduleTitles),
-            Mode = Enum(store, "mode", d.Mode),
-            FirstDayOfWeek = Enum(store, "first_dow", d.FirstDayOfWeek),
-            MaxRows = store.GetInt(Prefix + "max_rows", d.MaxRows),
-            ShowWeekNumbers = store.GetBool(Prefix + "week_numbers", d.ShowWeekNumbers),
-            WeekRule = Enum(store, "week_rule", d.WeekRule),
-            OffDaysMask = store.GetInt(Prefix + "off_days", d.OffDaysMask),
-            ShowOffDays = store.GetBool(Prefix + "show_off_days", d.ShowOffDays),
-            FontFamily = store.GetString(Prefix + "font") ?? d.FontFamily,
-            FontSize = Double(store, "font_size", d.FontSize),
-            TextColor = store.GetString(Prefix + "text_color") ?? d.TextColor,
-            OffDayColor = store.GetString(Prefix + "off_color") ?? d.OffDayColor,
-            BackgroundColor = store.GetString(Prefix + "bg_color") ?? d.BackgroundColor,
-            BackgroundOpacity = Double(store, "bg_opacity", d.BackgroundOpacity),
-            NoteOpacity = Double(store, "note_opacity", d.NoteOpacity),
-            Shadow = store.GetBool(Prefix + "shadow", d.Shadow),
-            CellGap = store.GetInt(Prefix + "cell_gap", d.CellGap),
-            SkinFolder = store.GetString(Prefix + "skin_folder") ?? d.SkinFolder,
-            SkinFit = Enum(store, "skin_fit", d.SkinFit),
-            SkinRotateMinutes = store.GetInt(Prefix + "skin_rotate", d.SkinRotateMinutes),
+            ShowLunar = Bool("show_lunar", d.ShowLunar),
+            ShowSolarTerms = Bool("show_terms", d.ShowSolarTerms),
+            ShowHolidays = Bool("show_holidays", d.ShowHolidays),
+            ShowFestivals = Bool("show_festivals", d.ShowFestivals),
+            HolidayColor = Str("holiday_color") ?? d.HolidayColor,
+            HolidayBgColor = Str("holiday_bg_color") ?? d.HolidayBgColor,
+            TermColor = Str("term_color") ?? d.TermColor,
+            Bullet = ParseEnum("bullet", d.Bullet),
+            ShowCompleted = Bool("show_completed", d.ShowCompleted),
+            MoveDoneToBottom = Bool("done_to_bottom", d.MoveDoneToBottom),
+            ShowReminderMark = Bool("reminder_mark", d.ShowReminderMark),
+            TagDisplay = ParseEnum("tag_display", d.TagDisplay),
+            UnknownTag = ParseEnum("unknown_tag", d.UnknownTag),
+            LineGap = Int("line_gap", d.LineGap),
+            PastWeeks = Int("past_weeks", d.PastWeeks),
+            CompleteSound = Bool("complete_sound", d.CompleteSound),
+            ReminderSound = Bool("reminder_sound", d.ReminderSound),
+            BugiAlert = Bool("bugi_alert", d.BugiAlert),
+            BugiSchedule = Bool("bugi_schedule", d.BugiSchedule),
+            BugiScheduleTitles = Bool("bugi_schedule_titles", d.BugiScheduleTitles),
+            Mode = ParseEnum("mode", d.Mode),
+            FirstDayOfWeek = ParseEnum("first_dow", d.FirstDayOfWeek),
+            MaxRows = Int("max_rows", d.MaxRows),
+            ShowWeekNumbers = Bool("week_numbers", d.ShowWeekNumbers),
+            WeekRule = ParseEnum("week_rule", d.WeekRule),
+            OffDaysMask = Int("off_days", d.OffDaysMask),
+            ShowOffDays = Bool("show_off_days", d.ShowOffDays),
+            FontFamily = Str("font") ?? d.FontFamily,
+            FontSize = ParseDouble("font_size", d.FontSize),
+            TextColor = Str("text_color") ?? d.TextColor,
+            OffDayColor = Str("off_color") ?? d.OffDayColor,
+            BackgroundColor = Str("bg_color") ?? d.BackgroundColor,
+            BackgroundOpacity = ParseDouble("bg_opacity", d.BackgroundOpacity),
+            NoteOpacity = ParseDouble("note_opacity", d.NoteOpacity),
+            Shadow = Bool("shadow", d.Shadow),
+            CellGap = Int("cell_gap", d.CellGap),
+            SkinFolder = Str("skin_folder") ?? d.SkinFolder,
+            SkinFit = ParseEnum("skin_fit", d.SkinFit),
+            SkinRotateMinutes = Int("skin_rotate", d.SkinRotateMinutes),
         };
         return s.Sanitized();
     }
@@ -59,45 +69,49 @@ public sealed class BoardSettingsStore(SettingsStore store)
     public void Save(BoardSettings settings)
     {
         var s = settings.Sanitized();
-        store.SetBool(Prefix + "show_lunar", s.ShowLunar);
-        store.SetBool(Prefix + "show_terms", s.ShowSolarTerms);
-        store.SetBool(Prefix + "show_holidays", s.ShowHolidays);
-        store.SetBool(Prefix + "show_festivals", s.ShowFestivals);
-        store.SetString(Prefix + "holiday_color", s.HolidayColor);
-        store.SetString(Prefix + "holiday_bg_color", s.HolidayBgColor);
-        store.SetString(Prefix + "term_color", s.TermColor);
-        store.SetString(Prefix + "bullet", s.Bullet.ToString());
-        store.SetBool(Prefix + "show_completed", s.ShowCompleted);
-        store.SetBool(Prefix + "done_to_bottom", s.MoveDoneToBottom);
-        store.SetBool(Prefix + "reminder_mark", s.ShowReminderMark);
-        store.SetString(Prefix + "tag_display", s.TagDisplay.ToString());
-        store.SetString(Prefix + "unknown_tag", s.UnknownTag.ToString());
-        store.SetInt(Prefix + "line_gap", s.LineGap);
-        store.SetInt(Prefix + "past_weeks", s.PastWeeks);
-        store.SetBool(Prefix + "complete_sound", s.CompleteSound);
-        store.SetBool(Prefix + "reminder_sound", s.ReminderSound);
-        store.SetBool(Prefix + "bugi_alert", s.BugiAlert);
-        store.SetBool(Prefix + "bugi_schedule", s.BugiSchedule);
-        store.SetBool(Prefix + "bugi_schedule_titles", s.BugiScheduleTitles);
-        store.SetString(Prefix + "mode", s.Mode.ToString());
-        store.SetString(Prefix + "first_dow", s.FirstDayOfWeek.ToString());
-        store.SetInt(Prefix + "max_rows", s.MaxRows);
-        store.SetBool(Prefix + "week_numbers", s.ShowWeekNumbers);
-        store.SetString(Prefix + "week_rule", s.WeekRule.ToString());
-        store.SetInt(Prefix + "off_days", s.OffDaysMask);
-        store.SetBool(Prefix + "show_off_days", s.ShowOffDays);
-        store.SetString(Prefix + "font", s.FontFamily);
-        store.SetString(Prefix + "font_size", s.FontSize.ToString("R", CultureInfo.InvariantCulture));
-        store.SetString(Prefix + "text_color", s.TextColor);
-        store.SetString(Prefix + "off_color", s.OffDayColor);
-        store.SetString(Prefix + "bg_color", s.BackgroundColor);
-        store.SetString(Prefix + "bg_opacity", s.BackgroundOpacity.ToString("R", CultureInfo.InvariantCulture));
-        store.SetString(Prefix + "note_opacity", s.NoteOpacity.ToString("R", CultureInfo.InvariantCulture));
-        store.SetBool(Prefix + "shadow", s.Shadow);
-        store.SetInt(Prefix + "cell_gap", s.CellGap);
-        store.SetString(Prefix + "skin_folder", s.SkinFolder);
-        store.SetString(Prefix + "skin_fit", s.SkinFit.ToString());
-        store.SetInt(Prefix + "skin_rotate", s.SkinRotateMinutes);
+        var inv = CultureInfo.InvariantCulture;
+        static string B(bool v) => v ? "1" : "0";
+        store.SetMany([
+            (Prefix + "show_lunar", B(s.ShowLunar)),
+            (Prefix + "show_terms", B(s.ShowSolarTerms)),
+            (Prefix + "show_holidays", B(s.ShowHolidays)),
+            (Prefix + "show_festivals", B(s.ShowFestivals)),
+            (Prefix + "holiday_color", s.HolidayColor),
+            (Prefix + "holiday_bg_color", s.HolidayBgColor),
+            (Prefix + "term_color", s.TermColor),
+            (Prefix + "bullet", s.Bullet.ToString()),
+            (Prefix + "show_completed", B(s.ShowCompleted)),
+            (Prefix + "done_to_bottom", B(s.MoveDoneToBottom)),
+            (Prefix + "reminder_mark", B(s.ShowReminderMark)),
+            (Prefix + "tag_display", s.TagDisplay.ToString()),
+            (Prefix + "unknown_tag", s.UnknownTag.ToString()),
+            (Prefix + "line_gap", s.LineGap.ToString(inv)),
+            (Prefix + "past_weeks", s.PastWeeks.ToString(inv)),
+            (Prefix + "complete_sound", B(s.CompleteSound)),
+            (Prefix + "reminder_sound", B(s.ReminderSound)),
+            (Prefix + "bugi_alert", B(s.BugiAlert)),
+            (Prefix + "bugi_schedule", B(s.BugiSchedule)),
+            (Prefix + "bugi_schedule_titles", B(s.BugiScheduleTitles)),
+            (Prefix + "mode", s.Mode.ToString()),
+            (Prefix + "first_dow", s.FirstDayOfWeek.ToString()),
+            (Prefix + "max_rows", s.MaxRows.ToString(inv)),
+            (Prefix + "week_numbers", B(s.ShowWeekNumbers)),
+            (Prefix + "week_rule", s.WeekRule.ToString()),
+            (Prefix + "off_days", s.OffDaysMask.ToString(inv)),
+            (Prefix + "show_off_days", B(s.ShowOffDays)),
+            (Prefix + "font", s.FontFamily),
+            (Prefix + "font_size", s.FontSize.ToString("R", inv)),
+            (Prefix + "text_color", s.TextColor),
+            (Prefix + "off_color", s.OffDayColor),
+            (Prefix + "bg_color", s.BackgroundColor),
+            (Prefix + "bg_opacity", s.BackgroundOpacity.ToString("R", inv)),
+            (Prefix + "note_opacity", s.NoteOpacity.ToString("R", inv)),
+            (Prefix + "shadow", B(s.Shadow)),
+            (Prefix + "cell_gap", s.CellGap.ToString(inv)),
+            (Prefix + "skin_folder", s.SkinFolder),
+            (Prefix + "skin_fit", s.SkinFit.ToString()),
+            (Prefix + "skin_rotate", s.SkinRotateMinutes.ToString(inv)),
+        ]);
     }
 
     /// <summary>"Restore defaults" for every appearance/layout key. Window geometry (board.x/y/w/h) is kept.</summary>
@@ -107,10 +121,4 @@ public sealed class BoardSettingsStore(SettingsStore store)
         foreach (var key in store.GetAll(Prefix).Keys)
             if (!geometry.Contains(key)) store.Remove(key);
     }
-
-    private static T Enum<T>(SettingsStore st, string key, T fallback) where T : struct, Enum =>
-        System.Enum.TryParse<T>(st.GetString(Prefix + key), ignoreCase: true, out var v) && System.Enum.IsDefined(v) ? v : fallback;
-
-    private static double Double(SettingsStore st, string key, double fallback) =>
-        double.TryParse(st.GetString(Prefix + key), NumberStyles.Float, CultureInfo.InvariantCulture, out var v) && double.IsFinite(v) ? v : fallback;
 }

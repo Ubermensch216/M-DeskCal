@@ -326,6 +326,50 @@ public class SettingsTests
         Assert.True(f.Settings.Remove("app.x"));
         Assert.False(f.Settings.Remove("app.x"));
     }
+
+    [Fact]
+    public void SetMany_inserts_updates_and_handles_empty_batch()
+    {
+        using var f = new DbFixture();
+        f.Settings.SetMany([]);
+        Assert.Empty(f.Settings.GetAll());
+
+        f.Settings.SetMany([("board.mode", "FixedMonth"), ("board.max_rows", "5"), ("board.font", "맑은 고딕")]);
+        Assert.Equal("FixedMonth", f.Settings.GetString("board.mode"));
+        Assert.Equal(5, f.Settings.GetInt("board.max_rows", 0));
+        Assert.Equal("맑은 고딕", f.Settings.GetString("board.font"));
+
+        f.Settings.SetMany([("board.mode", "FloatingWeek"), ("board.max_rows", "5"), ("board.cell_gap", "4")]);
+        Assert.Equal("FloatingWeek", f.Settings.GetString("board.mode"));
+        Assert.Equal(5, f.Settings.GetInt("board.max_rows", 0));
+        Assert.Equal(4, f.Settings.GetInt("board.cell_gap", 0));
+    }
+
+    [Fact]
+    public void Pooled_database_supports_wal_queries_and_backup()
+    {
+        using var f = new DbFixture(migrate: false);
+        var pooled = new DeskCalDb(f.FilePath, pooling: true);
+        pooled.Migrate();
+        var store = new SettingsStore(pooled);
+        var board = new BoardSettingsStore(store);
+
+        board.Save(new BoardSettings { Mode = DisplayMode.FixedWeek, MaxRows = 6 });
+        Assert.Equal(DisplayMode.FixedWeek, board.Load().Mode);
+        Assert.Equal(6, board.Load().MaxRows);
+
+        using (var c = pooled.Open())
+        using (var cmd = c.CreateCommand())
+        {
+            cmd.CommandText = "PRAGMA journal_mode";
+            Assert.Equal("wal", ((string)cmd.ExecuteScalar()!).ToLowerInvariant());
+        }
+
+        var dest = f.TempFile("backup/pooled-copy.db");
+        pooled.Backup(dest);
+        var copy = new DeskCalDb(dest);
+        Assert.Equal(DisplayMode.FixedWeek, new BoardSettingsStore(new SettingsStore(copy)).Load().Mode);
+    }
 }
 
 public class BackupTests

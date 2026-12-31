@@ -19,16 +19,17 @@ public sealed class AppPreferencesStore(SettingsStore store)
 
     public AppPreferences Load()
     {
-        var p = new AppPreferences { BoardVisible = store.GetBool(Prefix + "board_visible", true) };
-        if (store.GetString(Prefix + "hotkeys") == "0")
+        var all = store.GetAll(Prefix);
+        bool boardVisible = all.TryGetValue(Prefix + "board_visible", out var bv) ? bv switch { "1" => true, "0" => false, _ => true } : true;
+        var p = new AppPreferences { BoardVisible = boardVisible };
+        if (all.TryGetValue(Prefix + "hotkeys", out var hk) && hk == "0")
         {
             foreach (var a in Enum.GetValues<HotkeyAction>()) p = p.With(a, Hotkey.None);
             return p;
         }
         foreach (var a in Enum.GetValues<HotkeyAction>())
         {
-            string? raw = store.GetString(Key(a));
-            if (raw is null) continue;
+            if (!all.TryGetValue(Key(a), out var raw)) continue;
             if (raw.Length == 0) { p = p.With(a, Hotkey.None); continue; }
             if (Hotkey.TryParse(raw, out var h)) p = p.With(a, h);
         }
@@ -39,8 +40,12 @@ public sealed class AppPreferencesStore(SettingsStore store)
     public void Save(AppPreferences p)
     {
         store.Remove(Prefix + "hotkeys");
-        store.SetBool(Prefix + "board_visible", p.BoardVisible);
+        var entries = new List<(string Key, string Value)>
+        {
+            (Prefix + "board_visible", p.BoardVisible ? "1" : "0"),
+        };
         foreach (var a in Enum.GetValues<HotkeyAction>())
-            store.SetString(Key(a), p.Get(a).IsEmpty ? "" : p.Get(a).Format());
+            entries.Add((Key(a), p.Get(a).IsEmpty ? "" : p.Get(a).Format()));
+        store.SetMany(entries);
     }
 }

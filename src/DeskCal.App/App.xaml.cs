@@ -147,7 +147,7 @@ public partial class App : System.Windows.Application
             return;
         }
         bool firstRun = !File.Exists(dbPath);
-        var db = new DeskCalDb(dbPath);
+        var db = new DeskCalDb(dbPath, pooling: !snapshotMode);
         db.Migrate();
         var settings = new SettingsStore(db);
         _boardStore = new BoardSettingsStore(settings);
@@ -401,8 +401,13 @@ public partial class App : System.Windows.Application
         bool show = _board.BoardVisible && !_board.ContentHidden;
         _cards.Update(CountdownCalc.Ordered(_countdowns.List().Where(c => c.ShowCard), today), _board.Settings, show);
         if (_ttWidget is not null && _timetableRepo is not null && _settingsStore is not null)
-            _ttWidget.Update(_timetableRepo.LoadConfig(_settingsStore), _timetableRepo.GetCells(), _board.Settings,
-                show && _settingsStore.GetBool("timetable.widget", false));
+        {
+            bool showTimetable = show && _settingsStore.GetBool("timetable.widget", false);
+            if (!showTimetable)
+                _ttWidget.Update(new TimetableConfig(), [], _board.Settings, false);
+            else
+                _ttWidget.Update(_timetableRepo.LoadConfig(_settingsStore), _timetableRepo.GetCells(), _board.Settings, true);
+        }
     }
 
     // ---- content lock ---------------------------------------------------------------
@@ -1218,10 +1223,21 @@ public partial class App : System.Windows.Application
     private void UpdateSettings(Func<BoardSettings, BoardSettings> change)
     {
         var board = _board!;
-        board.ApplySettings(change(board.Settings));
+        var prev = board.Settings;
+        var next = change(prev).Sanitized();
+        if (next == prev) return;
+        board.ApplySettings(next);
         _boardStore!.Save(board.Settings);
-        UpdateCards();
+        if (AffectsDesktopWidgets(prev, board.Settings)) UpdateCards();
     }
+
+    private static bool AffectsDesktopWidgets(BoardSettings a, BoardSettings b) =>
+        a.BackgroundColor != b.BackgroundColor ||
+        Math.Abs(a.BackgroundOpacity - b.BackgroundOpacity) > 0.0001 ||
+        a.TextColor != b.TextColor ||
+        a.FontFamily != b.FontFamily ||
+        Math.Abs(a.FontSize - b.FontSize) > 0.0001 ||
+        a.Shadow != b.Shadow;
 
     private void ResetBoardSettings()
     {
@@ -1593,6 +1609,7 @@ public partial class App : System.Windows.Application
         _reminderService?.Dispose();
         _bugiSchedule?.Dispose();
         _singleInstance?.Dispose();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         base.OnExit(e);
     }
 }

@@ -787,15 +787,21 @@ public sealed class TimetableRepository(DeskCalDb db, IClock clock) : RepoBase(d
     public TimetableConfig LoadConfig(SettingsStore s)
     {
         var d = new TimetableConfig();
+        var all = s.GetAll(P);
+        int Int(string key, int fallback) =>
+            all.TryGetValue(P + key, out var raw) && int.TryParse(raw, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : fallback;
+        bool Bool(string key, bool fallback) =>
+            all.TryGetValue(P + key, out var raw) ? raw switch { "1" => true, "0" => false, _ => fallback } : fallback;
+        all.TryGetValue(P + "first_start", out var firstStartRaw);
         return new TimetableConfig
         {
-            Periods = s.GetInt(P + "periods", d.Periods),
-            FirstStart = TimeOnly.TryParseExact(s.GetString(P + "first_start"), ["HH:mm", "H:mm"], null, System.Globalization.DateTimeStyles.None, out var t) ? t : d.FirstStart,
-            ClassMinutes = s.GetInt(P + "class_min", d.ClassMinutes),
-            BreakMinutes = s.GetInt(P + "break_min", d.BreakMinutes),
-            LunchAfter = s.GetInt(P + "lunch_after", d.LunchAfter),
-            LunchMinutes = s.GetInt(P + "lunch_min", d.LunchMinutes),
-            ShowWeekend = s.GetBool(P + "weekend", d.ShowWeekend),
+            Periods = Int("periods", d.Periods),
+            FirstStart = TimeOnly.TryParseExact(firstStartRaw, ["HH:mm", "H:mm"], null, System.Globalization.DateTimeStyles.None, out var t) ? t : d.FirstStart,
+            ClassMinutes = Int("class_min", d.ClassMinutes),
+            BreakMinutes = Int("break_min", d.BreakMinutes),
+            LunchAfter = Int("lunch_after", d.LunchAfter),
+            LunchMinutes = Int("lunch_min", d.LunchMinutes),
+            ShowWeekend = Bool("weekend", d.ShowWeekend),
         }.Sanitized();
     }
 
@@ -816,9 +822,9 @@ public sealed class TimetableRepository(DeskCalDb db, IClock clock) : RepoBase(d
             (P + "lunch_min", c.LunchMinutes.ToString(inv)),
             (P + "weekend", c.ShowWeekend ? "1" : "0"),
         };
-        if (values.All(v => s.GetString(v.Key) == v.Value)) return;          // saved again unchanged: not an edit
-        foreach (var (key, value) in values) s.SetString(key, value);
-        s.SetString(UpdatedAtKey, Clock.NowMs.ToString(inv));
+        var existing = s.GetAll(P);
+        if (values.All(v => existing.TryGetValue(v.Key, out var cur) && cur == v.Value)) return;          // saved again unchanged: not an edit
+        s.SetMany([.. values, (UpdatedAtKey, Clock.NowMs.ToString(inv))]);
     }
 
     public IReadOnlyList<TimetableCell> GetCells()
@@ -887,10 +893,29 @@ public sealed class SettingsStore(DeskCalDb db)
     {
         using var c = db.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "INSERT INTO settings(key, value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=$v";
+        cmd.CommandText = "INSERT INTO settings(key, value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=$v WHERE value IS NOT $v";
         cmd.Parameters.AddWithValue("$k", key);
         cmd.Parameters.AddWithValue("$v", value);
         cmd.ExecuteNonQuery();
+    }
+
+    /// <summary>Write many settings in a single connection and transaction, skipping rows whose value did not change.</summary>
+    public void SetMany(IEnumerable<(string Key, string Value)> entries)
+    {
+        using var c = db.Open();
+        using var tx = c.BeginTransaction();
+        using var cmd = c.CreateCommand();
+        cmd.Transaction = tx;
+        cmd.CommandText = "INSERT INTO settings(key, value) VALUES($k,$v) ON CONFLICT(key) DO UPDATE SET value=$v WHERE value IS NOT $v";
+        var pKey = cmd.Parameters.Add("$k", SqliteType.Text);
+        var pVal = cmd.Parameters.Add("$v", SqliteType.Text);
+        foreach (var (key, value) in entries)
+        {
+            pKey.Value = key;
+            pVal.Value = value;
+            cmd.ExecuteNonQuery();
+        }
+        tx.Commit();
     }
 
     public int GetInt(string key, int fallback) =>

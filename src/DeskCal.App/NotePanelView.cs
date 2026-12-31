@@ -92,20 +92,35 @@ internal sealed class NotePanelView : Border
     /// <summary>The unfolded memo, if any.</summary>
     internal string? OpenNoteId { get; private set; }
 
+    private readonly record struct VisualKey(
+        string FontFamily, double FontSize, double NoteOpacity, string BackgroundColor, double BackgroundOpacity,
+        string TextColor, int CellGap, bool HasSkin);
+
+    private static VisualKey KeyOf(BoardSettings s) =>
+        new(s.FontFamily, s.FontSize, s.NoteOpacity, s.BackgroundColor, s.BackgroundOpacity, s.TextColor, s.CellGap, s.SkinFolder.Length > 0);
+
+    private VisualKey? _visualKey;
+
     /// <summary>
     /// Show these memos on a background that looks like <paramref name="behind"/>. Does nothing when nothing changed.
     /// </summary>
     internal void SetNotes(IReadOnlyList<Note> notes, BoardSettings settings, Rgb behind = default)
     {
-        if (_settings == settings && _behind == behind && _notes.SequenceEqual(notes)) return;
-        (_notes, _settings, _behind) = (notes, settings, behind);
+        var key = KeyOf(settings);
+        if (_visualKey == key && _behind == behind && _notes.SequenceEqual(notes))
+        {
+            _settings = settings;
+            return;
+        }
+        (_notes, _settings, _visualKey, _behind) = (notes, settings, key, behind);
         _stack.Children.Clear();
-        foreach (var n in notes) _stack.Children.Add(MakeNote(n));
+        var font = new FontFamily(settings.FontFamily);
+        foreach (var n in notes) _stack.Children.Add(MakeNote(n, font));
         // the calendar's own weekday header and hairline, for a column of memos
         var palette = UiColors.Palette(settings);
         _header.Foreground = UiColors.Frozen(palette.Muted);
         _header.Background = settings.SkinFolder.Length > 0 ? null : UiColors.Frozen(palette.Panel, (byte)Math.Round(palette.Backing(settings.BackgroundOpacity) * 255));
-        _header.FontFamily = new FontFamily(settings.FontFamily);
+        _header.FontFamily = font;
         _header.FontSize = Math.Max(9, settings.FontSize - 2);
         _rule.Background = UiColors.Frozen(palette.Text, 0x22);
         _rule.Margin = new Thickness(settings.CellGap / 2.0, 0, settings.CellGap / 2.0, 0);
@@ -115,7 +130,7 @@ internal sealed class NotePanelView : Border
         else CloseNote();
     }
 
-    private Border MakeNote(Note n)
+    private Border MakeNote(Note n, FontFamily font)
     {
         string title = NoteText.DisplayTitle(n.Title, n.Content);
         double size = NotePanel.TitleSize(_settings.FontSize), opacity = _settings.NoteOpacity;
@@ -138,7 +153,7 @@ internal sealed class NotePanelView : Border
                     },
                     new TextBlock
                     {
-                        Text = title, Foreground = UiColors.Frozen(Color.FromRgb(ink.R, ink.G, ink.B)), FontFamily = new FontFamily(_settings.FontFamily),
+                        Text = title, Foreground = UiColors.Frozen(Color.FromRgb(ink.R, ink.G, ink.B)), FontFamily = font,
                         FontSize = size, FontWeight = FontWeights.SemiBold, Margin = new Thickness(8, NotePanel.TitleTop, 7, NotePanel.TitleBottom),
                         TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
                         LineHeight = NotePanel.TitleLine(size), LineStackingStrategy = LineStackingStrategy.BlockLineHeight,

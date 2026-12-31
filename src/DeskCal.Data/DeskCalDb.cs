@@ -9,10 +9,17 @@ namespace DeskCal.Data;
 public sealed class DeskCalDb
 {
     private readonly string _connectionString;
+    private volatile bool _walReady;
 
     public string Path { get; }
 
-    public DeskCalDb(string path)
+    public DeskCalDb(string path) : this(path, pooling: false) { }
+
+    /// <param name="pooling">
+    /// False (default) releases the SQLite file immediately on close (tests, backup, delete).
+    /// True keeps pooled connections open in long-lived apps so repeated reads/writes avoid OS open/close and WAL checkpoint churn.
+    /// </param>
+    public DeskCalDb(string path, bool pooling)
     {
         Path = path;
         var dir = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path));
@@ -21,7 +28,7 @@ public sealed class DeskCalDb
         {
             DataSource = path,
             Mode = SqliteOpenMode.ReadWriteCreate,
-            Pooling = false, // deterministic file release (tests, backup, delete)
+            Pooling = pooling,
             ForeignKeys = true,
         }.ToString();
     }
@@ -31,8 +38,18 @@ public sealed class DeskCalDb
         var c = new SqliteConnection(_connectionString);
         c.Open();
         using var cmd = c.CreateCommand();
-        cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
-        cmd.ExecuteNonQuery();
+        // journal_mode=WAL is persistent in the database header; running it once avoids repeating the header check on every open.
+        if (!_walReady)
+        {
+            cmd.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
+            cmd.ExecuteNonQuery();
+            _walReady = true;
+        }
+        else
+        {
+            cmd.CommandText = "PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;";
+            cmd.ExecuteNonQuery();
+        }
         return c;
     }
 
